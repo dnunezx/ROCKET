@@ -12,6 +12,7 @@ build*/
 *.CNF
 *.ini
 *.cnf
+!examples/OSDMENU_STOCK.CNF
 *.bin
 kelftool/
 release/
