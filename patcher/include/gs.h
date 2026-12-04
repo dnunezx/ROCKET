@@ -29,6 +29,12 @@ void gsClearScreen();
 // Transfers raw bitmap image to GS' memory and draws it on screen at specified coordinates
 void gsPrintBitmap(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint32_t *data);
 
+// Transfers a 32-bit bitmap into a framebuffer owned by another renderer.
+// frameBufferAddress uses BITBLTBUF's 256-byte units and frameBufferWidth uses
+// the GS 64-pixel width units.
+void gsPrintBitmapToFrame(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint32_t *data, uint16_t frameBufferAddress,
+                          uint8_t frameBufferWidth, uint8_t psm);
+
 // Draws a simple rectangle sprite
 void gsDrawSprite(uint16_t x1, uint16_t y1, uint16_t x2, uint16_t y2, uint16_t z, uint64_t color);
 
@@ -70,6 +76,7 @@ void gsDrawSprite(uint16_t x1, uint16_t y1, uint16_t x2, uint16_t y2, uint16_t z
 //---------------------------------------------------------------------------
 #define GS_REG_PMODE ((volatile uint64_t *)(0x12000000))    // Setup CRT Controller
 #define GS_REG_SMODE2 ((volatile uint64_t *)(0x12000020))   // CRTC display settings
+#define GS_REG_DISPFB1 ((volatile uint64_t *)(0x12000070))  // Setup the CRTC's Read Circuit 1 data source settings
 #define GS_REG_DISPFB2 ((volatile uint64_t *)(0x12000090))  // Setup the CRTC's Read Circuit 2 data source settings
 #define GS_REG_DISPLAY2 ((volatile uint64_t *)(0x120000a0)) // RC2 display output settings
 #define GS_REG_BGCOLOR ((volatile uint64_t *)(0x120000e0))  // Set CRTC background color

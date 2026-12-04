@@ -1,6 +1,8 @@
 #include "common.h"
 #include "handlers.h"
 #include "loader.h"
+#include "init.h"
+#include "rocket_scan.h"
 #include <fcntl.h>
 #include <kernel.h>
 #include <ps2sdkapi.h>
@@ -61,6 +63,21 @@ int main(int argc, char *argv[]) {
   argv = &argv[1];
   if (!argv[0])
     fail("Invalid argv[0]");
+
+#ifdef OSDM
+  // The physical power button uses the same shutdown path without relying on
+  // a configured menu index or reading the memory card's configuration file.
+  if (!strcmp(argv[0], "POWEROFF")) {
+    int result = initModules(Device_Basic);
+    if (result)
+      fail("Shutdown initialization failed: %d", result);
+    shutdownPS2();
+    fail("Shutdown request failed");
+  }
+#endif
+
+  if (!strncmp(argv[0], ROCKET_SCAN_COMMAND, strlen(ROCKET_SCAN_COMMAND)))
+    fail("App scan failed: %d", handleRocketScan(argc, argv));
 
   char *p = strrchr(argv[0], '.');
   if (p && (!strcmp(p, ".cfg") || !strcmp(p, ".CFG") || !strcmp(p, ".CNF") || !strcmp(p, ".cnf")))

@@ -103,7 +103,7 @@ int main(int argc, char *argv[]) {
     // Assemble argv
     char **args = malloc(sizeof(char **) * (lpath->argCount + 2)); // Reserve two more for argv[0] and
                                                                    // possible HOSDMenu -mbrboot flag
-    args[0] = strdup(lstr->str);
+    args[0] = NULL;
     argIdx = 1; // Reused as argc
     if (lpath->argCount > 0) {
       linkedStr *arg = lpath->args;
@@ -115,9 +115,15 @@ int main(int argc, char *argv[]) {
 
     // Try all defined paths
     while (lstr != NULL) {
+      args[0] = strdup(lstr->str);
+      if (!args[0])
+        bootFail("Failed to allocate memory for a path");
+
       DPRINTF("Trying path %s\n", args[0]);
       res = handleConfigPath(argIdx, args);
       DPRINTF("Failed to start: %d\n", res);
+      free(args[0]);
+      args[0] = NULL;
       lstr = lstr->next;
     }
 

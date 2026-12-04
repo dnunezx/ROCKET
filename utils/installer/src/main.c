@@ -2,6 +2,7 @@
 #define NEWLIB_PORT_AWARE
 #include "init.h"
 #include <debug.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <fileXio_rpc.h>
 #include <hdd-ioctl.h>
@@ -22,8 +23,8 @@ DISABLE_EXTRA_TIMERS_FUNCTIONS();
 PS2_DISABLE_AUTOSTART_PTHREAD();
 
 int writeMBR(char *buffer, int size);
-void enableHDDBOOT();
-void copyOSDMBRConfig();
+int enableHDDBOOT();
+int copyOSDMBRConfig();
 
 // MBR payload
 extern char payload_bin[];
@@ -48,9 +49,19 @@ int main(int argc, char *argv[]) {
     goto done;
   }
 
-  enableHDDBOOT();
+  res = enableHDDBOOT();
+  if (res < 0) {
+    scr_printf("\n\n\tFailed to enable MBR boot: %d\n", res);
+    fileXioDevctl("dev9x:", DDIOC_OFF, NULL, 0, NULL, 0);
+    goto done;
+  }
 
-  copyOSDMBRConfig();
+  res = copyOSDMBRConfig();
+  if (res < 0) {
+    scr_printf("\n\n\tFailed to install the MBR configuration: %d\n", res);
+    fileXioDevctl("dev9x:", DDIOC_OFF, NULL, 0, NULL, 0);
+    goto done;
+  }
 
   scr_printf("\n\n\tDone\n");
   fileXioDevctl("dev9x:", DDIOC_OFF, NULL, 0, NULL, 0);
@@ -121,11 +132,11 @@ int writeMBR(char *payload, int size) {
   return res;
 }
 
-void enableHDDBOOT() {
+int enableHDDBOOT() {
   scr_printf("\n\tEnabling MBR boot\n");
   if (!sceCdInit(SCECdINoD)) {
     scr_printf("\t\tFailed to init libcdvd\n");
-    return;
+    return -EIO;
   }
 
   int ret;
@@ -147,7 +158,7 @@ void enableHDDBOOT() {
   if ((buf[0] & 0x3) == 0x2) {
     scr_printf("\t\tMBR boot is already enabled\n");
     sceCdInit(SCECdEXIT);
-    return;
+    return 0;
   }
 
   // Set the HDDLOAD MBR flag
@@ -164,37 +175,66 @@ void enableHDDBOOT() {
     ret = sceCdCloseConfig((u32 *)&res);
   } while (res & 0x9 || ret == 0);
 
+  // Read the setting back instead of reporting success from the cached value.
+  memset(buf, 0, sizeof(buf));
+  do {
+    sceCdOpenConfig(0, 0, 1, (u32 *)&res);
+  } while (res & 0x9);
+
+  do {
+    ret = sceCdReadConfig(buf, (u32 *)&res);
+  } while (res & 0x9 || ret == 0);
+
+  do {
+    ret = sceCdCloseConfig((u32 *)&res);
+  } while (res & 0x9 || ret == 0);
+
   sceCdInit(SCECdEXIT);
+
+  if ((buf[0] & 0x3) != 0x2) {
+    scr_printf("\t\tFailed to set the HDDLOAD MBR flag\n");
+    return -EIO;
+  }
+
   scr_printf("\t\tMBR boot was enabled successfully\n");
-  return;
+  return 0;
 }
 
-void copyOSDMBRConfig() {
+int copyOSDMBRConfig() {
   // Mount the __sysconf partition
   int res = fileXioMount("pfs0:", "hdd0:__sysconf", FIO_MT_RDWR);
   if (res) {
     scr_printf("\t\tFailed to mount the hdd0:__sysconf partition: %d\n", res);
-    return;
+    return res;
   }
 
   // Check if file exists
   int fd = fileXioOpen("pfs0:/osdmenu/OSDMBR.CNF", FIO_O_RDONLY);
-  if (fd >= 0)
+  if (fd >= 0) {
     fileXioClose(fd);
-  else {
+    fileXioUmount("pfs0:");
+    return 0;
+  } else {
     // If not, create the directory and copy the config file
     fileXioMkdir("pfs0:/osdmenu", 0777);
     scr_printf("\n\tCopying the OSDMenu MBR configuration file\n");
     fd = fileXioOpen("pfs0:/osdmenu/OSDMBR.CNF", FIO_O_RDWR | FIO_O_CREAT);
-    if (fd < 0)
+    if (fd < 0) {
       scr_printf("\t\tFailed to create the config file: %d\n", fd);
-    else {
+      fileXioUmount("pfs0:");
+      return fd;
+    } else {
       res = fileXioWrite(fd, osdmbrcnf_bin, size_osdmbrcnf_bin);
-      if (res < size_osdmbrcnf_bin)
+      if (res < size_osdmbrcnf_bin) {
         scr_printf("\t\tFailed to write the config file: %d\n", res);
+        fileXioClose(fd);
+        fileXioUmount("pfs0:");
+        return (res < 0) ? res : -EIO;
+      }
 
       fileXioClose(fd);
     }
   }
-  fileXioUmount("pfs0:");
+  res = fileXioUmount("pfs0:");
+  return res;
 }

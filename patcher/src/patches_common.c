@@ -5,6 +5,11 @@
 #include "patches_fmcb.h"
 #include "patches_osdmenu.h"
 #include "patterns_common.h"
+#include "quick_start_cover.h"
+#include "cube_menu.h"
+#ifndef HOSD
+#include "power_button.h"
+#endif
 #include "settings.h"
 #include <kernel.h>
 #include <loadfile.h>
@@ -56,6 +61,10 @@ char *findString(const char *string, char *buf, uint32_t bufsize) {
 
 // Applies patches and executes OSDSYS
 void patchExecuteOSDSYS(void *epc, void *gp, int argc, char *argv[]) {
+#ifndef HOSD
+  if (!(settings.patcherFlags & FLAG_PSX))
+    rocketPowerButtonPrepare((uint8_t *)epc);
+#endif
   // If custom menu is enabled, apply menu patch
   if (settings.patcherFlags & FLAG_CUSTOM_MENU) {
     patchMenu((uint8_t *)epc);
@@ -63,6 +72,10 @@ void patchExecuteOSDSYS(void *epc, void *gp, int argc, char *argv[]) {
     patchMenuInfiniteScrolling((uint8_t *)epc, 0);
     patchMenuButtonPanel((uint8_t *)epc);
   }
+
+  if (((settings.patcherFlags & FLAG_QUICK_START_COVER) && quickStartCoverIsReady()) ||
+      ((settings.patcherFlags & FLAG_CUSTOM_MENU) && (settings.patcherFlags & FLAG_CUBE_MENU)))
+    patchGSFramebufferTracking((uint8_t *)epc);
 
   // Apply browser application launch patch
   patchBrowserApplicationLaunch((uint8_t *)epc, 0);
@@ -173,6 +186,20 @@ void patchExecuteOSDSYS(void *epc, void *gp, int argc, char *argv[]) {
     // Relocate the embedded launcher back to USER_MEM_START_ADDR to avoid OSD code overwriting it
     memcpy((void *)USER_MEM_START_ADDR, launcher_elf_addr, size_launcher_elf);
     launcher_elf_addr = (uint8_t *)USER_MEM_START_ADDR;
+  }
+
+#ifndef HOSD
+  if (settings.patcherFlags & FLAG_CUBE_MENU) {
+    uintptr_t assetAddress = (USER_MEM_START_ADDR + size_launcher_elf + 63) & ~((uintptr_t)63);
+    if (assetAddress >= ROCKET_CUBE_CODE_START ||
+        rocketCubeMenuRelocateAssets((void *)assetAddress, ROCKET_CUBE_CODE_START - assetAddress))
+      settings.patcherFlags &= ~FLAG_CUBE_MENU;
+  }
+#endif
+
+  if (quickStartCoverIsReady()) {
+    uintptr_t coverAddress = (USER_MEM_START_ADDR + size_launcher_elf + 63) & ~((uintptr_t)63);
+    quickStartCoverRelocate((void *)coverAddress, EXTRA_SECTION_END - coverAddress);
   }
 
   FlushCache(0);
@@ -296,6 +323,8 @@ void protokernelDeinit(uint32_t flags) { protoSceSifLoadModule("rom0:CLEARSPU", 
 // Applies patches and executes OSDSYS
 static void *protoEPC;
 void applyProtokernelPatches() {
+  if (!(settings.patcherFlags & FLAG_PSX))
+    rocketPowerButtonPrepare((uint8_t *)protoEPC);
   if (settings.patcherFlags & FLAG_CUSTOM_MENU) {
     // If custom menu is enabled, apply menu patch
     patchMenuProtokernel((uint8_t *)protoEPC);

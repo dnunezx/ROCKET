@@ -116,26 +116,29 @@ void gsDrawSprite(uint16_t x1, uint16_t y1, uint16_t x2, uint16_t y2, uint16_t z
 
 #define MAX_TRANSFER 16384
 
-// Transfers raw bitmap image to GS' memory and draws it on screen at specified coordinates
-void gsPrintBitmap(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint32_t *data) {
+// Transfers a raw 32-bit bitmap into the specified GS framebuffer.
+void gsPrintBitmapToFrame(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint32_t *data, uint16_t frameBufferAddress,
+                          uint8_t frameBufferWidth, uint8_t psm) {
   uint32_t i;       // DMA buffer loop counter
   uint32_t frac;    // flag for whether to run a fractional buffer or not
   uint32_t current; // number of pixels to transfer in current DMA
   uint32_t qtotal;  // total number of qwords of data to transfer
 
+  // OSDSYS owns the GIF channel. Never replace an in-flight native transfer.
+  DMA_WAIT(GIF_CHCR);
   BEGIN_GS_PACKET(gsDMABuf);
   GIF_TAG_AD(gsDMABuf, 4, 1, 0, 0, 0);
   GIF_DATA_AD(gsDMABuf, GS_REG_BITBLTBUF,
               GS_BITBLTBUF(0, 0, 0,
-                           0,                 // frame buffer address
-                           (gsMaxX + 1) / 64, // frame buffer width
-                           0));
+                           frameBufferAddress,
+                           frameBufferWidth,
+                           psm));
   GIF_DATA_AD(gsDMABuf, GS_REG_TRXPOS, GS_TRXPOS(0, 0, x, y, 0)); // left to right/top to bottom
   GIF_DATA_AD(gsDMABuf, GS_REG_TRXREG, GS_TRXREG(w, h));
   GIF_DATA_AD(gsDMABuf, GS_REG_TRXDIR, GS_TRXDIR(XDIR_EE_GS));
   SEND_GS_PACKET(gsDMABuf);
 
-  qtotal = w * h / 4;              // total number of quadwords to transfer.
+  qtotal = w * h / 4;              // total number of 32-bit RGBA quadwords to transfer.
   current = qtotal % MAX_TRANSFER; // work out if a partial buffer transfer is needed.
   frac = 1;                        // assume yes.
   if (!current)                    // if there is no need for partial buffer
@@ -144,6 +147,7 @@ void gsPrintBitmap(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint32_t *dat
     frac = 0;               // and don't do extra partial buffer first
   }
   for (i = 0; i < (qtotal / MAX_TRANSFER) + frac; i++) {
+    DMA_WAIT(GIF_CHCR);
     BEGIN_GS_PACKET(gsDMABuf);
     GIF_TAG_IMG(gsDMABuf, current);
     SEND_GS_PACKET(gsDMABuf);
@@ -156,4 +160,9 @@ void gsPrintBitmap(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint32_t *dat
     data += current * 4;
     current = MAX_TRANSFER; // after the first one, all are full buffers
   }
+}
+
+// Transfers raw bitmap image to the splash framebuffer at specified coordinates.
+void gsPrintBitmap(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint32_t *data) {
+  gsPrintBitmapToFrame(x, y, w, h, data, 0, (gsMaxX + 1) / 64, 0);
 }

@@ -12,6 +12,10 @@
 #define CONF_PATH "mc0:/SYS-CONF/OSDMENU.CNF"
 #endif
 
+#ifndef ROCKET_APPS_CONF_PATH
+#define ROCKET_APPS_CONF_PATH "mc0:/SYS-CONF/ROCKET-APPS.CNF"
+#endif
+
 #ifndef GSM_CONF_PATH
 #define GSM_CONF_PATH "mc0:/SYS-CONF/OSDGSM.CNF"
 #endif
@@ -52,6 +56,13 @@
 // Path relative to HOSD_CONF_PARTITION root
 #ifndef HOSDGSM_CONF_PATH
 #define HOSDGSM_CONF_PATH "/osdmenu/OSDGSM.CNF"
+#endif
+
+// Preconverted 140x200 RGBA cover used by the experimental Quick Start entry.
+// It lives in __sysconf so HOSDMenu can load it while that partition is already
+// mounted, before HDD-OSD takes ownership of DEV9.
+#ifndef HOSD_QUICK_START_COVER_PATH
+#define HOSD_QUICK_START_COVER_PATH "/osdmenu/QUICKSTART.RCOV"
 #endif
 
 // Path relative to HOSD_SYS_PARTITION root

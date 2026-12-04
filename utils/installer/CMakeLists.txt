@@ -1,5 +1,9 @@
 # OSDMenu MBR Installer
 
+# irx_to_source also serves the patcher variants. Override their inherited
+# output directory so installer-generated sources remain isolated.
+set(PATCHER_BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}")
+
 set(SOURCES
     src/main.c
     src/init.c
@@ -25,21 +29,35 @@ endforeach()
 # Embed the default MBR config file
 bin2c_source("${CMAKE_CURRENT_SOURCE_DIR}/config/osdmbr.cnf" osdmbrcnf_source "osdmbrcnf_bin")
 
-# OSDMBR.XLF is created in the mbr build directory
+# OSDMBR.XLF is normally created in the mbr build directory. A known signed
+# payload can be supplied explicitly to rebuild/test the installer itself
+# without re-signing the MBR.
 get_target_property(mbr_binary_dir osdmbr BINARY_DIR)
-set(osdmbr_kelf_file "${mbr_binary_dir}/OSDMBR.XLF")
+set(OSDMBR_KELF_FILE "" CACHE FILEPATH "Existing signed OSDMBR.XLF to embed")
+set(osdmbr_kelf_dependencies)
 
-# KELF environment variables should be set if this subdirectory is included
-if(DEFINED ENV{KELFSERVER_API_ADDRESS} AND DEFINED ENV{KELFSERVER_API_KEY})
+if(OSDMBR_KELF_FILE)
+    if(NOT EXISTS "${OSDMBR_KELF_FILE}")
+        message(FATAL_ERROR "OSDMBR_KELF_FILE does not exist: ${OSDMBR_KELF_FILE}")
+    endif()
+    set(osdmbr_kelf_file "${OSDMBR_KELF_FILE}")
+    list(APPEND osdmbr_kelf_dependencies "${osdmbr_kelf_file}")
+    message(STATUS "Using existing signed MBR payload: ${osdmbr_kelf_file}")
+elseif(KELF_SIGNING_MODE)
+    set(osdmbr_kelf_file "${mbr_binary_dir}/OSDMBR.XLF")
+    list(APPEND osdmbr_kelf_dependencies osdmbr "${osdmbr_kelf_file}")
+else()
+    message(FATAL_ERROR "No KELF signer or existing MBR payload is configured. Set the KELFServer variables, set KELFTOOL and PS2KEYS_DIR, or set OSDMBR_KELF_FILE.")
+endif()
+
+if(osdmbr_kelf_file)
     # KELF will be built, depend on osdmbr target
     add_custom_command(
         OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/payload_bin.c"
         COMMAND ${BIN2C} "${osdmbr_kelf_file}" "${CMAKE_CURRENT_BINARY_DIR}/payload_bin.c" "payload_bin"
-        DEPENDS osdmbr "${osdmbr_kelf_file}"
+        DEPENDS ${osdmbr_kelf_dependencies}
         COMMENT "Converting OSDMBR.XLF to payload_bin"
     )
-else()
-    message(FATAL_ERROR "KELF environment variables are not set. The installer requires OSDMBR.XLF, created only when KELF signing is enabled.")
 endif()
 
 add_executable(osdmbr-installer_unc ${SOURCES} ${IRX_SOURCES} ${ps2hdd_source} ${osdmbrcnf_source})

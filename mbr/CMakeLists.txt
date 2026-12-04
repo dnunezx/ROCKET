@@ -148,8 +148,8 @@ add_custom_command(
     COMMENT "Creating binary from ELF"
 )
 
-# Build KELF if required environment variables are set
-if(DEFINED ENV{KELFSERVER_API_ADDRESS} AND DEFINED ENV{KELFSERVER_API_KEY})
+# Build KELF with the configured signer.
+if(KELF_SIGNING_MODE STREQUAL "api")
   add_custom_command(
         TARGET osdmbr POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E env
@@ -167,4 +167,22 @@ if(DEFINED ENV{KELFSERVER_API_ADDRESS} AND DEFINED ENV{KELFSERVER_API_KEY})
           COMMENT "Creating PSX KELF file"
       )
   message(STATUS "MBR KELF build enabled")
+elseif(KELF_SIGNING_MODE STREQUAL "local")
+  add_custom_command(
+        TARGET osdmbr POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E env
+            USERPROFILE=$ENV{PS2KEYS_DIR}
+            "$ENV{KELFTOOL}" encrypt mbr "${CMAKE_CURRENT_BINARY_DIR}/osdmbr.bin" "${CMAKE_CURRENT_BINARY_DIR}/OSDMBR.XLF"
+        COMMENT "Creating KELF file with local kelftool"
+        VERBATIM
+    )
+  add_custom_command(
+        TARGET osdmbr POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E env
+            USERPROFILE=$ENV{PS2KEYS_DIR}
+            "$ENV{KELFTOOL}" encrypt mbr "${CMAKE_CURRENT_BINARY_DIR}/osdmbr.bin" "${CMAKE_CURRENT_BINARY_DIR}/XOSDMBR.XLF" --systemtype=PSX
+        COMMENT "Creating PSX KELF file with local kelftool"
+        VERBATIM
+    )
+  message(STATUS "Local MBR KELF build enabled")
 endif()

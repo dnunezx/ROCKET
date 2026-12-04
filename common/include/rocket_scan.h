@@ -1,0 +1,15 @@
+#ifndef _ROCKET_SCAN_H_
+#define _ROCKET_SCAN_H_
+
+#define ROCKET_SCAN_COMMAND "rocket-scan"
+
+typedef enum {
+  ROCKET_SCAN_MEMORY_CARDS = (1 << 0),
+  ROCKET_SCAN_USB = (1 << 1),
+  ROCKET_SCAN_MX4SIO = (1 << 2),
+  ROCKET_SCAN_INTERNAL_HDD = (1 << 3),
+} RocketScanDevice;
+
+#define ROCKET_SCAN_DEFAULT_DEVICES (ROCKET_SCAN_MEMORY_CARDS | ROCKET_SCAN_USB | ROCKET_SCAN_MX4SIO)
+
+#endif

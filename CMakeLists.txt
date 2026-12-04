@@ -1,11 +1,17 @@
-# OSDMenu CMake configuration
+# ROCKET CMake configuration (OSDMenu-compatible targets)
 cmake_minimum_required(VERSION 3.13)
+
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" ROCKET_RELEASE_VERSION LIMIT_COUNT 1)
+if(NOT ROCKET_RELEASE_VERSION)
+  message(FATAL_ERROR "VERSION is missing or empty")
+endif()
+message(STATUS "ROCKET version: ${ROCKET_RELEASE_VERSION}")
 
 option(RELEASE "Build release package" OFF)
 
 include($ENV{PS2SDK}/ps2dev.cmake)
 set(BIN2C "$ENV{PS2SDK}/bin/bin2c")
-set(PS2_PACKER "$ENV{PS2DEV}/bin/ps2-packer")
+set(PS2_PACKER "$ENV{PS2DEV}/bin/ps2-packer" CACHE FILEPATH "PS2 ELF packer executable")
 
 include(${CMAKE_SOURCE_DIR}/cmake/functions.cmake)
 
@@ -16,7 +22,7 @@ string(REGEX REPLACE "  +" " " CLEANED_LINKER_FLAGS "${CLEANED_LINKER_FLAGS}")
 string(STRIP "${CLEANED_LINKER_FLAGS}" CLEANED_LINKER_FLAGS)
 set(CMAKE_EXE_LINKER_FLAGS_INIT "${CLEANED_LINKER_FLAGS}")
 
-project(OSDMenu C ASM)
+project(ROCKET C ASM)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 # Find Python 3 for KELF signing
@@ -25,14 +31,24 @@ if(NOT PYTHON3)
   message(WARNING "Python 3 not found. KELF signing will not work. Install Python 3 or set PYTHON3 manually.")
 endif()
 
+# KELFs can be produced either by the hosted signing service used by CI or by
+# a local kelftool installation with a user-provided PS2KEYS.dat. Keeping the
+# key directory separate prevents secrets from entering the source tree.
+set(KELF_SIGNING_MODE "")
+if(DEFINED ENV{KELFSERVER_API_ADDRESS} AND DEFINED ENV{KELFSERVER_API_KEY})
+  set(KELF_SIGNING_MODE "api")
+elseif(DEFINED ENV{KELFTOOL} AND DEFINED ENV{PS2KEYS_DIR})
+  set(KELF_SIGNING_MODE "local")
+endif()
+
 option(ENABLE_PRINTF "Enable printf debugging output" OFF)
 # Print debug output to EE SIO
 option(USE_EESIO "Use EE SIO for debugging" ON)
 option(DEBUG "Disable stripping ELFs (keeps debug symbols)" OFF)
 
-
 add_subdirectory(utils/ps1vn)
 add_subdirectory(utils/loader)
+add_subdirectory(utils/disabler)
 add_subdirectory(launcher)
 add_subdirectory(mbr)
 
@@ -52,6 +68,7 @@ if(RELEASE)
   get_target_property(mbr_binary_dir osdmbr BINARY_DIR)
   get_target_property(launcher_binary_dir launcher BINARY_DIR)
   get_target_property(installer_binary_dir osdmbr-installer BINARY_DIR)
+  get_target_property(disabler_binary_dir osdmbr-disable BINARY_DIR)
 
   # Custom launcher, MBR and MBR installer paths
   add_custom_command(
@@ -74,6 +91,13 @@ if(RELEASE)
         COMMAND ${CMAKE_COMMAND} -E copy "${installer_binary_dir}/osdmbr-installer.elf" "${CMAKE_BINARY_DIR}/release/osdmbr/osdmbr-installer.elf"
         DEPENDS osdmbr-installer
         COMMENT "Copying osdmbr-installer.elf to release package"
+    )
+  add_custom_command(
+        OUTPUT "${CMAKE_BINARY_DIR}/release/osdmbr/osdmbr-disable.elf"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/release/osdmbr"
+        COMMAND ${CMAKE_COMMAND} -E copy "${disabler_binary_dir}/osdmbr-disable.elf" "${CMAKE_BINARY_DIR}/release/osdmbr/osdmbr-disable.elf"
+        DEPENDS osdmbr-disable
+        COMMENT "Copying osdmbr-disable.elf to release package"
     )
 
   add_custom_target(release ALL
@@ -117,6 +141,7 @@ if(RELEASE)
             osdmbr
             launcher
             "${CMAKE_BINARY_DIR}/release/osdmbr/osdmbr-installer.elf"
+            "${CMAKE_BINARY_DIR}/release/osdmbr/osdmbr-disable.elf"
             "${CMAKE_BINARY_DIR}/release/osdmbr/payloads/osdmbr.elf"
             "${CMAKE_BINARY_DIR}/release/launcher/launcher.elf"
         COMMENT "Creating release package"

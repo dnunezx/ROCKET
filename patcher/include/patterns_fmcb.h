@@ -71,6 +71,18 @@ static uint32_t patternDrawMenuItem[] = {
 static uint32_t patternDrawMenuItem_mask[] = {0xffffff00, 0xffffffff, 0xfc000000, 0xffffffff, 0xffffffff, //
                                               0xffffffff, 0xff00ffff, 0xff000000, 0xfc000000, 0xffffffff};
 
+#ifndef HOSD
+// Native font scale setter; ROM addresses are masked out.
+static uint32_t patternNativeFontScale[] = {
+    0x27bdffd0, 0x3c020000, 0xffb00000, 0x3c100000, 0xffb10010,
+    0xffbf0020, 0x0200882d, 0xe44c0000, 0x0c000000, 0xe60c0000
+};
+static uint32_t patternNativeFontScale_mask[] = {
+    0xffffffff, 0xffff0000, 0xffffffff, 0xffff0000, 0xffffffff,
+    0xffffffff, 0xffffffff, 0xffff0000, 0xfc000000, 0xffff0000
+};
+#endif
+
 // Patterns for patching the draw functions for bottom button prompts
 static uint32_t patternDrawButtonPanel_1[] = {
     // Search for draw_button_panel function start:

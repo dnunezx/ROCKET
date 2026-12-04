@@ -6,6 +6,13 @@
 #include "patches_common.h"
 #include "patches_osdmenu.h"
 #include "patterns_fmcb.h"
+#include "rocket_scan.h"
+#include "quick_start_cover.h"
+#include "cube_menu.h"
+#ifndef HOSD
+#include "quick_play.h"
+#include "power_button.h"
+#endif
 #include "settings.h"
 #include <kernel.h>
 #include <loadfile.h>
@@ -26,38 +33,179 @@ struct OSDMenuInfo {
 static struct OSDMenuInfo *menuInfo = NULL;
 #define OSD_MAGIC 0x39390000 // arbitrary number to identify added menu items
 
+static int visibleMenuItemIdx[CUSTOM_ITEMS];
+static int visibleMenuItemCount = 0;
+static int menuUsesStringIndices = 1;
+
+struct NativeStockLayout {
+  OSDLayoutFamily family;
+  int menuX;
+  int centerY;
+  int rowSpacing;
+  int rowY[2];
+  uint8_t observedRows;
+  uint8_t initialized;
+};
+
+static struct NativeStockLayout nativeStockLayout;
+
+static int adaptiveStockLayoutEnabled(void) { return (settings.patcherFlags & FLAG_ADAPTIVE_STOCK_LAYOUT) != 0; }
+
+static void resetNativeStockLayout(void) {
+  memset(&nativeStockLayout, 0, sizeof(nativeStockLayout));
+  nativeStockLayout.family = settings.layoutFamily;
+
+  // Every supported native OSDSYS family uses the right-side 430 anchor. ROM
+  // 1.00/1.01 expose it through MBROWS; later families embed it in OSDSYS.
+  nativeStockLayout.menuX = 430;
+  nativeStockLayout.centerY = 110;
+
+  // Native menu draw code uses 16-unit NTSC rows and 18-unit PAL rows. Runtime
+  // observation below replaces this family/region fallback with the exact
+  // spacing and center supplied by the active ROM and video path.
+  nativeStockLayout.rowSpacing = (settings.videoMode == GS_MODE_PAL || (!settings.videoMode && settings.romver[4] == 'E')) ? 18 : 16;
+  nativeStockLayout.initialized = 1;
+}
+
+static void observeNativeStockLayout(int X, int Y, int num) {
+  if (!adaptiveStockLayoutEnabled())
+    return;
+  if (!nativeStockLayout.initialized)
+    resetNativeStockLayout();
+
+  if (X > 0)
+    nativeStockLayout.menuX = X;
+
+  int item = num / 8;
+  if (item < 0 || item > 1)
+    return;
+
+  nativeStockLayout.rowY[item] = Y;
+  nativeStockLayout.observedRows |= 1 << item;
+  if (nativeStockLayout.observedRows == 0x03) {
+    int spacing = nativeStockLayout.rowY[1] - nativeStockLayout.rowY[0];
+    if (spacing < 0)
+      spacing = -spacing;
+    if (spacing >= 8 && spacing <= 32) {
+      nativeStockLayout.rowSpacing = spacing;
+      nativeStockLayout.centerY = (nativeStockLayout.rowY[0] + nativeStockLayout.rowY[1]) / 2;
+    }
+  }
+}
+
+static int resolvedMenuX(void) {
+  if (!adaptiveStockLayoutEnabled() || (settings.layoutOverrideFlags & LAYOUT_OVERRIDE_MENU_X))
+    return settings.menuX;
+  return nativeStockLayout.menuX;
+}
+
+static int resolvedMenuCenterY(void) {
+  if (!adaptiveStockLayoutEnabled() || (settings.layoutOverrideFlags & LAYOUT_OVERRIDE_MENU_Y))
+    return settings.menuY;
+  return nativeStockLayout.centerY;
+}
+
+static int resolvedMenuSpacing(void) {
+  if (!adaptiveStockLayoutEnabled() || (settings.layoutOverrideFlags & LAYOUT_OVERRIDE_MENU_SPACING))
+    return settings.menuSpacing;
+  return nativeStockLayout.rowSpacing;
+}
+
+#ifndef HOSD
+static int16_t menuPadOffset = 0;
+static int menuPadAvailable = 0;
+static uint32_t lastMenuButtons = 0;
+static uint32_t menuInputTrampoline[6] __attribute__((aligned(16)));
+static void (*runOriginalMenuInput)(void) = NULL;
+static int hidePopupOpen = 0;
+static int hidePopupSelection = 0;
+static uint8_t hidePopupOriginalState[CUSTOM_ITEMS];
+static int scanPopupOpen = 0;
+static int scanPopupSelection = 0;
+static unsigned int scanDeviceMask = ROCKET_SCAN_DEFAULT_DEVICES;
+
+// OSDSYS stores the two pad-button bytes in display/input order rather than
+// libpad's native uint16_t order. For example, libpad Start 0x0008 is 0x0800 here.
+#define MENU_BUTTON_START 0x0800
+#define MENU_BUTTON_UP 0x1000
+#define MENU_BUTTON_DOWN 0x4000
+#define MENU_BUTTON_CONFIRM 0x0060 // Accept either regional confirm button.
+#define MENU_BUTTON_CANCEL 0x0010  // Triangle
+#define MENU_BUTTON_SQUARE 0x0080
+#endif
+
+static int menuItemShouldBeHidden(int settingsIdx) {
+#ifndef HOSD
+  return (settings.patcherFlags & FLAG_HIDE_MENU_ITEMS) && isMenuItemHidden(settings.menuItemIdx[settingsIdx]);
+#else
+  return 0;
+#endif
+}
+
+static void rebuildOSDMenu(void) {
+  visibleMenuItemCount = 0;
+
+  for (int i = 0; i < settings.menuItemCount; i++) {
+    if (menuItemShouldBeHidden(i))
+      continue;
+
+    visibleMenuItemIdx[visibleMenuItemCount] = i;
+    uint32_t itemName = menuUsesStringIndices ? OSD_MAGIC + i : (uint32_t)settings.menuItemName[i];
+    osdMenu[4 + visibleMenuItemCount * 2] = itemName;
+    osdMenu[5 + visibleMenuItemCount * 2] = menuUsesStringIndices ? 0 : itemName;
+    visibleMenuItemCount++;
+  }
+
+  menuInfo->menuPtr = osdMenu;
+  menuInfo->entryCount = 2 + visibleMenuItemCount;
+  if (menuInfo->currentEntry >= menuInfo->entryCount)
+    menuInfo->currentEntry = menuInfo->entryCount - 1;
+}
+
 // Handles custom menu entries
 int handleMenuEntry(int selected) {
   if (selected == 1)
     return 1;
 
-  if (selected >= 2 + settings.menuItemCount)
+  if (selected >= 2 + visibleMenuItemCount)
     return 0;
 
   if (selected - 2 < 0)
     return 0;
 
-  if (settings.menuItemName[selected - 2][0] == '$' && settings.menuItemName[selected - 2][1] == '!')
+  int settingsIdx = visibleMenuItemIdx[selected - 2];
+  if (settingsIdx < 0)
+    return 0;
+
+  if (settings.menuItemName[settingsIdx][0] == '$' && settings.menuItemName[settingsIdx][1] == '!')
     return 0;
 
   // Build the item string for the launcher
-  int idx = settings.menuItemIdx[selected - 2];
+  int idx = settings.menuItemIdx[settingsIdx];
 
-  char item[28] = {0};
-#ifdef EMBED_CNF
-  // osdm:a<8-char address>:<8-char CNF size>:<3-char idx>
-  // Relocate the CNF file to the memory unused by the launcher code
-  memcpy((void *)(EXTRA_RELOC_ADDR + size_launcher_elf), (void *)embedded_cnf, size_embedded_cnf);
-  sprintf(item, "osdm:a%08lX:%08lX:%d", (uint32_t)(EXTRA_RELOC_ADDR + size_launcher_elf), (uint32_t)size_embedded_cnf, idx);
-#else
-  // osdm:d<1-char slot>:<3-char idx>
+  char item[48] = {0};
 #ifndef HOSD
-  int slot = settings.mcSlot;
+  if (settings.menuItemSource[settingsIdx] == MENU_ITEM_SOURCE_DISCOVERED) {
+    int slot = settings.mcSlot == 1 ? 1 : 0;
+    sprintf(item, "osdm:r%d:%d", slot, idx);
+  } else
+#endif
+  {
+#ifdef EMBED_CNF
+    // osdm:a<8-char address>:<8-char CNF size>:<3-char idx>
+    // Relocate the CNF file to the memory unused by the launcher code
+    memcpy((void *)(EXTRA_RELOC_ADDR + size_launcher_elf), (void *)embedded_cnf, size_embedded_cnf);
+    sprintf(item, "osdm:a%08lX:%08lX:%d", (uint32_t)(EXTRA_RELOC_ADDR + size_launcher_elf), (uint32_t)size_embedded_cnf, idx);
 #else
-  int slot = 9;
+    // osdm:d<1-char slot>:<item idx>
+#ifndef HOSD
+    int slot = settings.mcSlot == 1 ? 1 : 0;
+#else
+    int slot = 9;
 #endif
-  sprintf(item, "osdm:d%d:%d", slot, idx);
+    sprintf(item, "osdm:d%d:%d", slot, idx);
 #endif
+  }
 
   launchItem(item);
   return 0;
@@ -66,7 +214,11 @@ int handleMenuEntry(int selected) {
 // Returns the pointer to OSD string
 const char *getStringPointer(const char **strings, uint32_t index) {
   if ((index & 0xffff0000) == OSD_MAGIC) {
-    char *str = settings.menuItemName[index & 0xffff];
+    uint32_t settingsIdx = index & 0xffff;
+    if (settingsIdx >= CUSTOM_ITEMS)
+      return "";
+
+    char *str = settings.menuItemName[settingsIdx];
     if (str[0] == '$' && str[1] == '!')
       return str + 2;
     return str;
@@ -78,7 +230,7 @@ const char *getStringPointer(const char **strings, uint32_t index) {
 // Patches OSD menu to include custom menu entries
 void patchMenu(uint8_t *osd) {
   uint8_t *ptr;
-  uint32_t tmp, menuAddr, osdstrAddr, entryAddr, i;
+  uint32_t tmp, menuAddr, osdstrAddr, entryAddr;
 
   // Try to find the menu info struct
   for (tmp = 0; tmp < 0x100000; tmp = (uint32_t)(ptr - osd + 4)) {
@@ -141,14 +293,118 @@ void patchMenu(uint8_t *osd) {
   osdMenu[3] = _lw(menuAddr - 3 * 4);
 #endif
 
-  for (i = 0; i < settings.menuItemCount; i++) {
-    osdMenu[4 + i * 2] = OSD_MAGIC + i;
-    osdMenu[5 + i * 2] = 0;
+  menuUsesStringIndices = 1;
+  rebuildOSDMenu();
+}
+
+#ifndef HOSD
+static uint32_t readMenuButtons(int16_t offset) {
+  uint32_t osdGp;
+  asm volatile("move %0, $gp" : "=r"(osdGp)::);
+  return _lw(osdGp + offset);
+}
+
+static void openHideMenuPopup(void) {
+  if (!menuInfo)
+    return;
+
+  for (int i = 0; i < settings.menuItemCount; i++)
+    hidePopupOriginalState[i] = isMenuItemHidden(settings.menuItemIdx[i]);
+
+  hidePopupSelection = 0;
+  if (menuInfo->currentEntry >= 2) {
+    int visibleIdx = menuInfo->currentEntry - 2;
+    if (visibleIdx >= 0 && visibleIdx < visibleMenuItemCount)
+      hidePopupSelection = visibleMenuItemIdx[visibleIdx];
   }
 
-  menuInfo->menuPtr = osdMenu;                       // store menu pointer
-  menuInfo->entryCount = 2 + settings.menuItemCount; // store number of menu items
+  hidePopupOpen = 1;
 }
+
+static void cancelHideMenuPopup(void) {
+  for (int i = 0; i < settings.menuItemCount; i++)
+    setMenuItemHidden(settings.menuItemIdx[i], hidePopupOriginalState[i]);
+
+  hidePopupOpen = 0;
+  scanPopupOpen = 0;
+}
+
+static void saveAndCloseHideMenuPopup(void) {
+  hidePopupOpen = 0;
+  reloadOSDSYSAfterMenuChange();
+}
+
+static void handleHidePopupInput(uint32_t normalButtons, uint32_t repeatButtons) {
+  uint32_t pressedButtons = normalButtons & ~lastMenuButtons;
+  lastMenuButtons = normalButtons;
+
+  if (!hidePopupOpen) {
+    if (pressedButtons & MENU_BUTTON_START)
+      openHideMenuPopup();
+    return;
+  }
+
+  if (scanPopupOpen) {
+    if ((repeatButtons & MENU_BUTTON_UP) && scanPopupSelection > 0)
+      scanPopupSelection--;
+    else if ((repeatButtons & MENU_BUTTON_DOWN) && scanPopupSelection < 4)
+      scanPopupSelection++;
+
+    if (pressedButtons & MENU_BUTTON_CONFIRM) {
+      if (scanPopupSelection < 4)
+        scanDeviceMask ^= 1u << scanPopupSelection;
+      else if (scanDeviceMask)
+        launchAppScanner(scanDeviceMask);
+    }
+
+    if (pressedButtons & MENU_BUTTON_CANCEL)
+      scanPopupOpen = 0;
+    else if ((pressedButtons & MENU_BUTTON_START) && scanDeviceMask)
+      launchAppScanner(scanDeviceMask);
+    return;
+  }
+
+  if ((repeatButtons & MENU_BUTTON_UP) && hidePopupSelection > 0)
+    hidePopupSelection--;
+  else if ((repeatButtons & MENU_BUTTON_DOWN) && hidePopupSelection + 1 < settings.menuItemCount)
+    hidePopupSelection++;
+
+  if ((pressedButtons & MENU_BUTTON_CONFIRM) && settings.menuItemCount > 0) {
+    int itemIdx = settings.menuItemIdx[hidePopupSelection];
+    setMenuItemHidden(itemIdx, !isMenuItemHidden(itemIdx));
+  }
+
+  if (pressedButtons & MENU_BUTTON_SQUARE) {
+    scanPopupOpen = 1;
+    scanPopupSelection = 0;
+    return;
+  }
+
+  if (pressedButtons & MENU_BUTTON_CANCEL)
+    cancelHideMenuPopup();
+  else if (pressedButtons & MENU_BUTTON_START)
+    saveAndCloseHideMenuPopup();
+}
+
+// Installed at the start of OSDSYS's main-menu input function. Suppressing the
+// original handler while the popup is open prevents navigation or confirm
+// presses from affecting the menu underneath it.
+void handleMenuInputWithHidePopup(void) {
+  if (!(settings.patcherFlags & FLAG_HIDE_MENU_ITEMS) || !menuPadAvailable || !runOriginalMenuInput) {
+    if (runOriginalMenuInput)
+      runOriginalMenuInput();
+    return;
+  }
+
+  uint32_t normalButtons = readMenuButtons(menuPadOffset);
+  uint32_t repeatButtons = readMenuButtons(menuPadOffset + 8);
+  int popupWasOpen = hidePopupOpen;
+  handleHidePopupInput(normalButtons, repeatButtons);
+
+  if (!popupWasOpen && !hidePopupOpen)
+    runOriginalMenuInput();
+}
+#endif
 
 static uint32_t colorSelected[4] __attribute__((aligned(16)));
 static uint32_t colorUnselected[4] __attribute__((aligned(16)));
@@ -157,27 +413,273 @@ static void (*DrawMenuItem)(int X, int Y, uint32_t *color, int alpha, const char
 // Protokernel DrawMenuItem expects a pointer to string address, not the string address
 // For later consoles, this function is set to DrawMenuItem
 static void (*DrawMenuItemStringPtr)(int X, int Y, uint32_t *color, int alpha, const char *string);
+
+static int quickStartEntryIsSelected(int num) {
+  int visibleIndex = num / 8 - 2;
+  if (visibleIndex < 0 || visibleIndex >= visibleMenuItemCount)
+    return 0;
+
+  int settingsIndex = visibleMenuItemIdx[visibleIndex];
+  return settings.menuItemSource[settingsIndex] == MENU_ITEM_SOURCE_MAIN && settings.menuItemIdx[settingsIndex] == settings.quickStartItem;
+}
+static void (*DrawIcon)(int type, int X, int Y, int alpha);
+#ifndef HOSD
+static int (*MeasureMenuItemString)(const char *string);
+static void (*SetNativeFontScale)(float scale);
+static volatile float *nativeFontScale;
+#define ROCKET_NATIVE_FONT_SCALE 1.0f
+#endif
 static int dx = 0;
 static int vel, acc;
 static int offsY = 0;
 static int fontHeight = 16;
 
+#ifndef HOSD
+#define HIDE_POPUP_ROWS 6
+#define MANAGEMENT_POPUP_CENTER_X 320
+// Native OSDSYS icon types (Select, Start, Circle, Triangle, Cross, Square).
+#define OSDSYS_ICON_START 1
+#define OSDSYS_ICON_TRIANGLE 3
+#define OSDSYS_ICON_SQUARE 5
+#define OSDSYS_FACE_ICON_TEXT_OFFSET 28
+#define OSDSYS_POPUP_ACTION_GAP 24
+
+static int mainMenuVersionIconX = -1;
+static int mainMenuEnterTextWidth = -1;
+
+static int resolvedMainMenuActionIconX(int enterIconX) {
+  int centerX = MANAGEMENT_POPUP_CENTER_X;
+  if (mainMenuVersionIconX >= 0) {
+    const int enterTextWidth = mainMenuEnterTextWidth >= 0
+                                   ? mainMenuEnterTextWidth
+                                   : (MeasureMenuItemString ? MeasureMenuItemString("Enter") : 40);
+    const int enterPromptRight = enterIconX + OSDSYS_FACE_ICON_TEXT_OFFSET + enterTextWidth;
+    centerX = (enterPromptRight + mainMenuVersionIconX) / 2;
+  }
+
+  const int textWidth = MeasureMenuItemString ? MeasureMenuItemString("Menu") : 40;
+  return centerX - (OSDSYS_FACE_ICON_TEXT_OFFSET + textWidth) / 2;
+}
+
+static void drawPopupIconLabel(int icon, int centerX, int Y, uint32_t *color, int alpha, const char *label,
+                               const char *fallbackLabel) {
+  if (!DrawIcon || !MeasureMenuItemString) {
+    DrawMenuItemStringPtr(centerX, Y, color, alpha, fallbackLabel);
+    return;
+  }
+
+  int textWidth = MeasureMenuItemString(label);
+  int iconX = centerX - (textWidth + OSDSYS_FACE_ICON_TEXT_OFFSET) / 2;
+  DrawIcon(icon, iconX, Y, alpha);
+  DrawMenuItemStringPtr(centerX + OSDSYS_FACE_ICON_TEXT_OFFSET / 2, Y, color, alpha, label);
+}
+
+static void drawPopupIconLabelAt(int icon, int leftX, int Y, uint32_t *color, int alpha, const char *label,
+                                 int textWidth) {
+  DrawIcon(icon, leftX, Y, alpha);
+  DrawMenuItemStringPtr(leftX + OSDSYS_FACE_ICON_TEXT_OFFSET + textWidth / 2, Y, color, alpha, label);
+}
+
+static void drawHidePopupActionBar(int centerX, int Y, uint32_t *color, int alpha) {
+  if (!DrawIcon || !MeasureMenuItemString) {
+    DrawMenuItemStringPtr(centerX, Y, color, alpha, "Square: Scan  START: Save  Triangle: Cancel");
+    return;
+  }
+
+  const int scanTextWidth = MeasureMenuItemString("Scan");
+  const int saveTextWidth = MeasureMenuItemString("Save");
+  const int cancelTextWidth = MeasureMenuItemString("Cancel");
+  const int scanWidth = OSDSYS_FACE_ICON_TEXT_OFFSET + scanTextWidth;
+  const int saveWidth = OSDSYS_FACE_ICON_TEXT_OFFSET + saveTextWidth;
+  const int cancelWidth = OSDSYS_FACE_ICON_TEXT_OFFSET + cancelTextWidth;
+  const int totalWidth = scanWidth + saveWidth + cancelWidth + 2 * OSDSYS_POPUP_ACTION_GAP;
+  int leftX = centerX - totalWidth / 2;
+
+  drawPopupIconLabelAt(OSDSYS_ICON_SQUARE, leftX, Y, color, alpha, "Scan", scanTextWidth);
+  leftX += scanWidth + OSDSYS_POPUP_ACTION_GAP;
+  drawPopupIconLabelAt(OSDSYS_ICON_START, leftX, Y, color, alpha, "Save", saveTextWidth);
+  leftX += saveWidth + OSDSYS_POPUP_ACTION_GAP;
+  drawPopupIconLabelAt(OSDSYS_ICON_TRIANGLE, leftX, Y, color, alpha, "Cancel", cancelTextWidth);
+}
+
+static void drawScanPopup(int alpha) {
+  static const char *deviceNames[] = {"Memory Cards", "USB Storage", "MX4SIO", "Internal HDD"};
+  static char popupRow[96];
+  const int rowSpacing = resolvedMenuSpacing();
+  const int popupX = MANAGEMENT_POPUP_CENTER_X;
+  const int lineCount = 9;
+  const int popupTopY = adaptiveStockLayoutEnabled() ? resolvedMenuCenterY() - ((lineCount - 1) * rowSpacing) / 2
+                                                     : settings.menuY - lineCount * (rowSpacing / 2);
+
+  DrawMenuItemStringPtr(popupX, popupTopY, colorSelected, alpha, "Scan for Apps");
+  DrawMenuItemStringPtr(popupX, popupTopY + rowSpacing, colorUnselected, alpha, "X/O: Toggle Sources");
+
+  for (int i = 0; i < 4; i++) {
+    snprintf(popupRow, sizeof(popupRow), "%c [%s] %s", scanPopupSelection == i ? '>' : ' ',
+             (scanDeviceMask & (1u << i)) ? "ON " : "OFF", deviceNames[i]);
+    DrawMenuItemStringPtr(popupX, popupTopY + (i + 2) * rowSpacing,
+                          scanPopupSelection == i ? colorSelected : colorUnselected, alpha, popupRow);
+  }
+
+  snprintf(popupRow, sizeof(popupRow), "%c Start Scan", scanPopupSelection == 4 ? '>' : ' ');
+  DrawMenuItemStringPtr(popupX, popupTopY + 6 * rowSpacing,
+                        scanPopupSelection == 4 ? colorSelected : colorUnselected, alpha, popupRow);
+  const int footerY = popupTopY + 7 * rowSpacing;
+  drawPopupIconLabel(OSDSYS_ICON_START, popupX, footerY, colorUnselected, alpha, "Scan", "START: Scan");
+  drawPopupIconLabel(OSDSYS_ICON_TRIANGLE, popupX, footerY + rowSpacing, colorUnselected, alpha, "Back", "Triangle: Back");
+}
+
+static void drawHideMenuPopup(int alpha) {
+  static char popupRow[128];
+  if (!nativeStockLayout.initialized)
+    resetNativeStockLayout();
+
+  if (scanPopupOpen) {
+    drawScanPopup(alpha);
+    return;
+  }
+
+  const int rowSpacing = resolvedMenuSpacing();
+  int displayedRows = settings.menuItemCount;
+  if (displayedRows > HIDE_POPUP_ROWS)
+    displayedRows = HIDE_POPUP_ROWS;
+
+  // Match ROCKET's adaptive stock layout: use the configured stock anchor and
+  // center the complete visible block around it in 20-unit OSDSYS rows.
+  // The stock menu anchor can sit as far right as X=430. Keep the wider
+  // controls centered on the 640-unit OSDSYS canvas so they cannot be clipped.
+  const int popupX = MANAGEMENT_POPUP_CENTER_X;
+  const int popupLineCount = displayedRows + 3; // title, controls, rows, action bar
+  const int popupTopY = adaptiveStockLayoutEnabled()
+                            ? resolvedMenuCenterY() - ((popupLineCount - 1) * rowSpacing) / 2
+                            : settings.menuY - popupLineCount * (rowSpacing / 2);
+  const int controlsY = popupTopY + rowSpacing;
+  const int firstRowY = controlsY + rowSpacing;
+  const int footerY = firstRowY + displayedRows * rowSpacing;
+
+  int firstItem = hidePopupSelection - HIDE_POPUP_ROWS / 2;
+  if (firstItem < 0)
+    firstItem = 0;
+  if (firstItem + HIDE_POPUP_ROWS > settings.menuItemCount)
+    firstItem = settings.menuItemCount - HIDE_POPUP_ROWS;
+  if (firstItem < 0)
+    firstItem = 0;
+
+  DrawMenuItemStringPtr(popupX, popupTopY, colorSelected, alpha, "Hide Menu Entries");
+  DrawMenuItemStringPtr(popupX, controlsY, colorUnselected, alpha, "Up/Down: Select  X/O: Toggle");
+
+  int lastItem = firstItem + HIDE_POPUP_ROWS;
+  if (lastItem > settings.menuItemCount)
+    lastItem = settings.menuItemCount;
+
+  for (int i = firstItem; i < lastItem; i++) {
+    const char *name = settings.menuItemName[i];
+    if (name[0] == '$' && name[1] == '!')
+      name += 2;
+
+    snprintf(popupRow, sizeof(popupRow), "%c [%s] %.72s", i == hidePopupSelection ? '>' : ' ',
+             isMenuItemHidden(settings.menuItemIdx[i]) ? "HIDDEN " : "VISIBLE", name);
+    DrawMenuItemStringPtr(popupX, firstRowY + (i - firstItem) * rowSpacing,
+                          i == hidePopupSelection ? colorSelected : colorUnselected, alpha, popupRow);
+  }
+
+  drawHidePopupActionBar(popupX, footerY, colorUnselected, alpha);
+}
+#endif
+
+#ifndef HOSD
+static int cubeConfirmIcon = 4;
+static int cubeVersionIcon = 3;
+
+static int cubeNativeFontReady(void) {
+  return DrawMenuItemStringPtr && DrawIcon && MeasureMenuItemString;
+}
+
+static int cubeMenuActive(void) {
+  int spacing = nativeStockLayout.initialized ? nativeStockLayout.rowSpacing : fontHeight;
+  // Keep the existing OSDSYS menu and button panel when the native renderer
+  // cannot be located. The cube layout has no replacement bitmap font.
+  return (settings.patcherFlags & FLAG_CUBE_MENU) && rocketCubeMenuReady() &&
+         cubeNativeFontReady() && spacing >= 8 && spacing <= 32;
+}
+
+static int measureCubeNativeText(const char *text) {
+  return MeasureMenuItemString(text);
+}
+
+static void drawCubeNativeText(int left, int Y, const char *text, uint64_t rgba) {
+  uint32_t color[4] __attribute__((aligned(16))) = {
+    rgba & 255, (rgba >> 8) & 255, (rgba >> 16) & 255, 128
+  };
+  // The native draw routine already uses the current OSDSYS font size. Do not
+  // require or call a ROM-specific scale setter when no resizing is requested.
+  DrawMenuItemStringPtr(left + MeasureMenuItemString(text) / 2, Y, color, (rgba >> 24) & 255, text);
+}
+
+static const char *cubeMenuLabel(int row) {
+  if (row == 0) return "Browser";
+  if (row == 1) return "System Configuration";
+  int index = row-2;
+  if (index < 0 || index >= visibleMenuItemCount) return "";
+  const char *name = settings.menuItemName[visibleMenuItemIdx[index]];
+  return name[0] == '$' && name[1] == '!' ? name+2 : name;
+}
+
+static int drawCubeMenuItem(int num, int selected, int alpha) {
+  (void)selected;
+  if (!cubeMenuActive() || !menuInfo) return 0;
+  int count = 2+visibleMenuItemCount, current = menuInfo->currentEntry;
+  if (current < 0 || current >= count) current = 0;
+  if (num == 0) {
+    int spacing = nativeStockLayout.initialized ? nativeStockLayout.rowSpacing : fontHeight;
+    RocketCubeNativeUI ui = {measureCubeNativeText, drawCubeNativeText, DrawIcon, spacing};
+    rocketCubeMenuSetNativeUI(&ui);
+    int item=current-2;
+    rocketCubeMenuSetQuickPlay(item>=0 && item<visibleMenuItemCount &&
+                              settings.menuItemSource[visibleMenuItemIdx[item]]==MENU_ITEM_SOURCE_MAIN &&
+                              settings.menuItemIdx[visibleMenuItemIdx[item]]==settings.quickStartItem);
+    rocketCubeMenuDraw(current, count, alpha, hidePopupOpen, cubeMenuLabel,
+                        cubeConfirmIcon, cubeVersionIcon,
+                        (settings.patcherFlags & FLAG_HIDE_MENU_ITEMS) != 0);
+  }
+  // The original popup retains its input and native text rendering.
+  return !hidePopupOpen;
+}
+
+#endif
+
 // Draws selected items
 void drawMenuItemSelected(int X, int Y, uint32_t *color, int alpha, const char *string, int num) {
+#ifndef HOSD
+  rocketPowerButtonPoll();
+#endif
 #ifdef HOSD
   asm volatile("move %0, $s1" : "=r"(num)::); // For HDD-OSD, get menu index from s1 register
   num *= 8;                                   // Multiply by 8 to align with OSDSYS behavior
 #endif
   int i;
 
+  observeNativeStockLayout(X, Y, num);
+
   for (i = 0; i < 4; i++)
     colorSelected[i] = settings.colorSelected[i];
+  for (i = 0; i < 4; i++)
+    colorUnselected[i] = settings.colorUnselected[i];
 
   if (alpha > 0x80)
     alpha = 0x80;
 
+#ifndef HOSD
+  if (drawCubeMenuItem(num, 1, alpha)) return;
+  if (hidePopupOpen) {
+    drawHideMenuPopup(alpha);
+    return;
+  }
+#endif
+
   if (!(settings.patcherFlags & FLAG_SCROLL_MENU)) { // Old style menu
-    DrawMenuItem(settings.menuX, Y - settings.menuItemCount * 10, colorSelected, alpha, string);
+    int rowSpacing = adaptiveStockLayoutEnabled() ? resolvedMenuSpacing() : 20;
+    DrawMenuItem(resolvedMenuX(), Y - visibleMenuItemCount * (rowSpacing / 2), colorSelected, alpha, string);
   } else { // New style menu
     if (num == 0) {
       int amount;
@@ -204,21 +706,42 @@ void drawMenuItemSelected(int X, int Y, uint32_t *color, int alpha, const char *
     DrawMenuItemStringPtr(settings.menuX, settings.menuY + (settings.displayedItems * (fontHeight / 2) + (fontHeight / 2)), colorSelected, alpha,
                           settings.menuDelimiterBottom);
   }
+
+  if ((settings.patcherFlags & FLAG_QUICK_START_COVER) && quickStartEntryIsSelected(num))
+    quickStartCoverDraw(settings.quickStartCoverX, settings.quickStartCoverY);
 }
 
 // Draws unselected items
 void drawMenuItemUnselected(int X, int Y, uint32_t *color, int alpha, const char *string, int num) {
+#ifndef HOSD
+  rocketPowerButtonPoll();
+#endif
 #ifdef HOSD
   asm volatile("move %0, $s1" : "=r"(num)::); // For HDD-OSD, get menu index from s1 register
   num *= 8;                                   // Multiply by 8 to align with OSDSYS behavior
 #endif
   int i;
 
+  observeNativeStockLayout(X, Y, num);
+
+#ifndef HOSD
+  if (cubeMenuActive()) {
+    for (i = 0; i < 4; i++) {
+      colorSelected[i] = settings.colorSelected[i];
+      colorUnselected[i] = settings.colorUnselected[i];
+    }
+    if (drawCubeMenuItem(num, 0, alpha)) return;
+  }
+  if (hidePopupOpen)
+    return;
+#endif
+
   for (i = 0; i < 4; i++)
     colorUnselected[i] = settings.colorUnselected[i];
 
   if (!(settings.patcherFlags & FLAG_SCROLL_MENU)) { // Old style menu
-    DrawMenuItem(settings.menuX, Y - settings.menuItemCount * 10, colorUnselected, alpha, string);
+    int rowSpacing = adaptiveStockLayoutEnabled() ? resolvedMenuSpacing() : 20;
+    DrawMenuItem(resolvedMenuX(), Y - visibleMenuItemCount * (rowSpacing / 2), colorUnselected, alpha, string);
   } else { // New style menu
     if (num == 0) {
       int amount, destY = menuInfo->currentEntry << 4;
@@ -262,6 +785,7 @@ void patchMenuDraw(uint8_t *osd) {
   uint8_t *ptr;
   uint32_t tmp, pSelItem, pUnselItem;
 
+  resetNativeStockLayout();
   vel = settings.cursorMaxVelocity;
   acc = settings.cursorAcceleration;
 
@@ -318,13 +842,16 @@ void patchMenuDraw(uint8_t *osd) {
 }
 
 static void (*DrawNonSelectableItem)(int X, int Y, uint32_t *color, int alpha, const char *string);
-static void (*DrawIcon)(int type, int X, int Y, int alpha);
 static void (*DrawButtonPanelGetOSDLang)(void);
 
 int ButtonsPanel_Type = 0;
 
 #define MAINMENU_PANEL 1
 #define SYSCONF_PANEL 8
+
+static int useNativePromptCoordinate(LayoutOverrideFlags overrideFlag) {
+  return adaptiveStockLayoutEnabled() && !(settings.layoutOverrideFlags & overrideFlag);
+}
 
 // getButtonsPanelType() is called prior to functions above and determine panel type :
 // 	- Main menu type : 1
@@ -340,17 +867,35 @@ void getButtonsPanelType(int type) {
 // drawNonselectableEntryLeft() is called for all items less the last
 void drawNonselectableEntryLeft(int X, int Y, uint32_t *color, int alpha, const char *string) {
   if (ButtonsPanel_Type == MAINMENU_PANEL) {
-    if (settings.enterX == -1)
-      settings.enterX = X - 28;
+#ifndef HOSD
+    if (cubeMenuActive()) return;
+    if (hidePopupOpen)
+      return;
+#endif
 
-    if (settings.enterY == -1)
-      settings.enterY = Y;
+    int enterX = settings.enterX;
+    int enterY = settings.enterY;
+    if (useNativePromptCoordinate(LAYOUT_OVERRIDE_ENTER_X))
+      enterX = X - 28;
+    else if (enterX == -1)
+      enterX = settings.enterX = X - 28;
+
+    if (useNativePromptCoordinate(LAYOUT_OVERRIDE_ENTER_Y))
+      enterY = Y;
+    else if (enterY == -1)
+      enterY = settings.enterY = Y;
 
 #ifndef HOSD
-    DrawNonSelectableItem(settings.enterX + 28, settings.enterY, color, alpha, string);
+    DrawNonSelectableItem(enterX + 28, enterY, color, alpha, string);
+    if (settings.patcherFlags & FLAG_HIDE_MENU_ITEMS) {
+      if (MeasureMenuItemString)
+        mainMenuEnterTextWidth = MeasureMenuItemString(string);
+      const int menuIconX = resolvedMainMenuActionIconX(enterX);
+      DrawNonSelectableItem(menuIconX + OSDSYS_FACE_ICON_TEXT_OFFSET, enterY, color, alpha, "Menu");
+    }
 #else
     // Adding 1 to Y offset to align text with the icon
-    DrawNonSelectableItem(settings.enterX + 28, settings.enterY + 1, color, alpha, string);
+    DrawNonSelectableItem(enterX + 28, enterY + 1, color, alpha, string);
 #endif
   } else
     DrawNonSelectableItem(X, Y, color, alpha, string);
@@ -359,17 +904,30 @@ void drawNonselectableEntryLeft(int X, int Y, uint32_t *color, int alpha, const 
 // drawNonselectableEntryRight() is called only for last item (Options or Version)
 void drawNonselectableEntryRight(int X, int Y, uint32_t *color, int alpha, const char *string) {
   if (ButtonsPanel_Type == MAINMENU_PANEL) {
-    if (settings.versionX == -1)
-      settings.versionX = X - 28;
+#ifndef HOSD
+    if (cubeMenuActive()) return;
+    if (hidePopupOpen)
+      return;
+#endif
 
-    if (settings.versionY == -1)
-      settings.versionY = Y;
+    int versionX = settings.versionX;
+    int versionY = settings.versionY;
+    if (useNativePromptCoordinate(LAYOUT_OVERRIDE_VERSION_X))
+      versionX = X - 28;
+    else if (versionX == -1)
+      versionX = settings.versionX = X - 28;
+
+    if (useNativePromptCoordinate(LAYOUT_OVERRIDE_VERSION_Y))
+      versionY = Y;
+    else if (versionY == -1)
+      versionY = settings.versionY = Y;
 
 #ifndef HOSD
-    DrawNonSelectableItem(settings.versionX + 28, settings.versionY, color, alpha, string);
+    mainMenuVersionIconX = versionX;
+    DrawNonSelectableItem(versionX + 28, versionY, color, alpha, string);
 #else
     // Adding 1 to Y offset to align text with the icon
-    DrawNonSelectableItem(settings.versionX + 28, settings.versionY + 1, color, alpha, string);
+    DrawNonSelectableItem(versionX + 28, versionY + 1, color, alpha, string);
 #endif
   } else
     DrawNonSelectableItem(X, Y, color, alpha, string);
@@ -378,13 +936,32 @@ void drawNonselectableEntryRight(int X, int Y, uint32_t *color, int alpha, const
 // drawIconLeft() is called for all button icons less the last
 void drawIconLeft(int type, int X, int Y, int alpha) {
   if (ButtonsPanel_Type == MAINMENU_PANEL) {
-    if (settings.enterX == -1)
-      settings.enterX = X;
+#ifndef HOSD
+    if (cubeMenuActive()) {
+      cubeConfirmIcon = type;
+      return;
+    }
+    if (hidePopupOpen)
+      return;
+#endif
 
-    if (settings.enterY == -1)
-      settings.enterY = Y;
+    int enterX = settings.enterX;
+    int enterY = settings.enterY;
+    if (useNativePromptCoordinate(LAYOUT_OVERRIDE_ENTER_X))
+      enterX = X;
+    else if (enterX == -1)
+      enterX = settings.enterX = X;
 
-    DrawIcon(type, settings.enterX, settings.enterY, alpha);
+    if (useNativePromptCoordinate(LAYOUT_OVERRIDE_ENTER_Y))
+      enterY = Y;
+    else if (enterY == -1)
+      enterY = settings.enterY = Y;
+
+    DrawIcon(type, enterX, enterY, alpha);
+#ifndef HOSD
+    if (settings.patcherFlags & FLAG_HIDE_MENU_ITEMS)
+      DrawIcon(OSDSYS_ICON_START, resolvedMainMenuActionIconX(enterX), enterY, alpha);
+#endif
   } else
     DrawIcon(type, X, Y, alpha);
 }
@@ -392,13 +969,31 @@ void drawIconLeft(int type, int X, int Y, int alpha) {
 // drawIconRight() is called for only for last button icon (Options or Version)
 void drawIconRight(int type, int X, int Y, int alpha) {
   if (ButtonsPanel_Type == MAINMENU_PANEL) {
-    if (settings.versionX == -1)
-      settings.versionX = X;
+#ifndef HOSD
+    if (cubeMenuActive()) {
+      cubeVersionIcon = type;
+      return;
+    }
+    if (hidePopupOpen)
+      return;
+#endif
 
-    if (settings.versionY == -1)
-      settings.versionY = Y;
+    int versionX = settings.versionX;
+    int versionY = settings.versionY;
+    if (useNativePromptCoordinate(LAYOUT_OVERRIDE_VERSION_X))
+      versionX = X;
+    else if (versionX == -1)
+      versionX = settings.versionX = X;
 
-    DrawIcon(type, settings.versionX, settings.versionY, alpha);
+    if (useNativePromptCoordinate(LAYOUT_OVERRIDE_VERSION_Y))
+      versionY = Y;
+    else if (versionY == -1)
+      versionY = settings.versionY = Y;
+
+#ifndef HOSD
+    mainMenuVersionIconX = versionX;
+#endif
+    DrawIcon(type, versionX, versionY, alpha);
   } else
     DrawIcon(type, X, Y, alpha);
 }
@@ -450,6 +1045,31 @@ void patchMenuButtonPanel(uint8_t *osd) {
   tmp &= 0x03ffffff;
   tmp <<= 2;
   DrawIcon = (void *)tmp;
+
+#ifndef HOSD
+  // The native panel measures the right-hand label immediately before the
+  // DrawIcon sequence. Reuse that routine so icon/label groups stay centered
+  // with the active ROM's font metrics.
+  tmp = _lw(pBottomRightIcon - 20);
+  if ((tmp & 0xfc000000) == 0x0c000000) {
+    tmp &= 0x03ffffff;
+    tmp <<= 2;
+    MeasureMenuItemString = (void *)tmp;
+  }
+
+  uint8_t *scale = findPatternWithMask(osd, 0x100000, (uint8_t *)patternNativeFontScale,
+                                      (uint8_t *)patternNativeFontScale_mask, sizeof(patternNativeFontScale));
+  if (scale) {
+    // The first swc1 saves the requested scale; the second is adjusted for
+    // glyph spacing. Reading the latter would compound that adjustment.
+    uintptr_t address = (_lw((uint32_t)scale + 4) & 0xffff) << 16;
+    address += (int16_t)(_lw((uint32_t)scale + 28) & 0xffff);
+    if (!(address & 3) && address >= (uintptr_t)osd && address < USER_MEM_END_ADDR - sizeof(float)) {
+      SetNativeFontScale = (void *)scale;
+      nativeFontScale = (volatile float *)address;
+    }
+  }
+#endif
 
   tmp = 0x0c000000;
   tmp |= ((uint32_t)drawIconRight >> 2);
@@ -558,6 +1178,49 @@ static uint32_t menuLoopPatch_2[9] = {
     0x1040000e, 0x30620020, 0x8e05fff8, 0x8e02fff0, 0x24a30001, 0x0062102a, 0x0002180a, 0x00000000, 0xae03fff8,
 };
 
+#ifndef HOSD
+static void installHidePopupInputHook(uint32_t *menuLoop) {
+  uint32_t *inputStart = NULL;
+
+  // The menu-loop pattern is inside the input function. Locate the nearest
+  // conventional stack-frame prologue and require a saved return address so a
+  // pattern mismatch fails closed instead of patching an arbitrary function.
+  for (int back = 1; back <= 32; back++) {
+    uint32_t *candidate = menuLoop - back;
+    if ((candidate[0] & 0xffff0000) != 0x27bd0000 || (int16_t)(candidate[0] & 0xffff) >= 0)
+      continue;
+
+    for (int ahead = 1; ahead < 8; ahead++) {
+      if ((candidate[ahead] & 0xffff0000) == 0xffbf0000) {
+        inputStart = candidate;
+        break;
+      }
+    }
+    if (inputStart)
+      break;
+  }
+
+  if (!inputStart)
+    return;
+
+  // Preserve four branch-free prologue instructions, then jump back into the
+  // original input function. The wrapper either runs this trampoline or
+  // consumes input while the popup is active.
+  for (int i = 0; i < 4; i++) {
+    uint32_t opcode = inputStart[i] >> 26;
+    if (opcode == 1 || (opcode >= 2 && opcode <= 7))
+      return;
+    menuInputTrampoline[i] = inputStart[i];
+  }
+  menuInputTrampoline[4] = 0x08000000 | (((uint32_t)(inputStart + 4) >> 2) & 0x03ffffff);
+  menuInputTrampoline[5] = 0x00000000;
+  runOriginalMenuInput = (void (*)(void))menuInputTrampoline;
+
+  inputStart[0] = 0x08000000 | (((uint32_t)handleMenuInputWithHidePopup >> 2) & 0x03ffffff);
+  inputStart[1] = 0x00000000;
+}
+#endif
+
 // Patches menu scrolling
 void patchMenuInfiniteScrolling(uint8_t *osd, int isProtokernel) {
   int i;
@@ -576,6 +1239,19 @@ void patchMenuInfiniteScrolling(uint8_t *osd, int isProtokernel) {
     return;
 
   addr = (uint32_t *)ptr;
+
+#ifndef HOSD
+  // The instruction immediately before the loop loads OSDSYS's edge-triggered
+  // pad state into v1 from a gp-relative address. Record its offset so the
+  // selected-item draw hook can observe Start without replacing the input loop.
+  uint32_t padLoad = addr[-1];
+  if ((settings.patcherFlags & FLAG_HIDE_MENU_ITEMS) && (padLoad & 0xffff0000) == 0x8f830000) { // lw v1, offset(gp)
+    menuPadOffset = (int16_t)(padLoad & 0xffff);
+    menuPadAvailable = 1;
+    lastMenuButtons = 0;
+    installHidePopupInputHook(addr);
+  }
+#endif
 
 #ifndef HOSD
   if (addr[9] == 0x30624000 && addr[20] == 0x24045200)
@@ -636,7 +1312,7 @@ void patchSkipHDD(uint8_t *osd) {
 // Patches OSD menu to include custom menu entries
 void patchMenuProtokernel(uint8_t *osd) {
   uint8_t *ptr;
-  uint32_t tmp, menuAddr, entryAddr, i;
+  uint32_t tmp, menuAddr, entryAddr;
 
   // Try to find the menu info struct
   for (tmp = 0; tmp < 0x100000; tmp = (uint32_t)(ptr - osd + 4)) {
@@ -673,16 +1349,8 @@ void patchMenuProtokernel(uint8_t *osd) {
   osdMenu[2] = _lw(menuAddr - 4 * 4); // "System Configuration"
   osdMenu[3] = _lw(menuAddr - 4 * 3);
 
-  for (i = 0; i < settings.menuItemCount; i++) {
-    if (settings.menuItemName[i][0] == '\0')
-      continue;
-
-    osdMenu[4 + i * 2] = (uint32_t)settings.menuItemName[i];
-    osdMenu[5 + i * 2] = (uint32_t)settings.menuItemName[i];
-  }
-
-  menuInfo->menuPtr = osdMenu;                       // store menu pointer
-  menuInfo->entryCount = 2 + settings.menuItemCount; // store number of menu items
+  menuUsesStringIndices = 0;
+  rebuildOSDMenu();
 }
 
 // Protokernel drawing functions don't pass anything indicating the entry index.
@@ -717,6 +1385,7 @@ void patchMenuDrawProtokernel(uint8_t *osd) {
   uint8_t *ptr;
   uint32_t tmp, pSelItem, pUnselItem;
 
+  resetNativeStockLayout();
   vel = settings.cursorMaxVelocity;
   acc = settings.cursorAcceleration;
 

@@ -11,6 +11,9 @@ void patchVersionInfo(uint8_t *osd);
 // ALWAYS call restoreGSVideoMode before launching apps
 void patchGSVideoMode(uint8_t *osd, GSVideoMode outputMode);
 
+// Tracks HDD-OSD's active draw buffer for the Quick Start cover overlay.
+void patchGSFramebufferTracking(uint8_t *osd);
+
 // Restores SetGsCrt.
 // Can be safely called even if GS video mode patch wasn't applied
 void restoreGSVideoMode();

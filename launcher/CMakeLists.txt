@@ -1,5 +1,9 @@
 # OSDMenu Launcher
 
+# Some IOP modules use their own Makefiles. This must remain the actual Make
+# executable even when the top-level CMake generator is Ninja.
+find_program(LAUNCHER_MAKE_PROGRAM NAMES make gmake REQUIRED)
+
 # Launcher configuration options
 option(LAUNCHER_OSDM "Support for handling OSDMenu arguments" ON)
 option(LAUNCHER_MMCE "Support for loading ELFs from MMCE" ON)
@@ -18,6 +22,7 @@ set(EE_SOURCES
     src/main.c
     src/common.c
     src/init.c
+    src/scanner.c
     src/handler_mc.c
     src/handler_quickboot.c
 )
@@ -86,7 +91,7 @@ if(LAUNCHER_MMCE)
   file(GLOB MMCEMAN_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/iop/mmceman/mmceman/src/*" "${CMAKE_CURRENT_SOURCE_DIR}/iop/mmceman/mmceman/Makefile")
   add_custom_command(
         OUTPUT ${MMCEMAN_IRX}
-        COMMAND ${CMAKE_COMMAND} -E chdir "${CMAKE_CURRENT_SOURCE_DIR}/iop/mmceman/mmceman" ${CMAKE_MAKE_PROGRAM}
+        COMMAND ${CMAKE_COMMAND} -E chdir "${CMAKE_CURRENT_SOURCE_DIR}/iop/mmceman/mmceman" ${LAUNCHER_MAKE_PROGRAM}
         COMMAND ${CMAKE_COMMAND} -E copy
             "${CMAKE_CURRENT_SOURCE_DIR}/iop/mmceman/mmceman/irx/mmceman.irx"
             ${MMCEMAN_IRX}
@@ -148,7 +153,7 @@ if(LAUNCHER_UDPBD)
 
   list(APPEND IRX_FILES udpbd.irx)
   add_custom_target(udpbd
-        COMMAND ${CMAKE_COMMAND} -E chdir "${CMAKE_CURRENT_SOURCE_DIR}/iop/udpfs/udpbd" ${CMAKE_MAKE_PROGRAM}
+        COMMAND ${CMAKE_COMMAND} -E chdir "${CMAKE_CURRENT_SOURCE_DIR}/iop/udpfs/udpbd" ${LAUNCHER_MAKE_PROGRAM}
         COMMENT "Building udpbd"
     )
 endif()
@@ -161,7 +166,7 @@ if(LAUNCHER_UDPFS)
 
   list(APPEND IRX_FILES udpfs_ioman.irx)
   add_custom_target(udpfs_ioman
-        COMMAND ${CMAKE_COMMAND} -E chdir "${CMAKE_CURRENT_SOURCE_DIR}/iop/udpfs/udpfs" ${CMAKE_MAKE_PROGRAM} UDPFS_IOMAN=1
+        COMMAND ${CMAKE_COMMAND} -E chdir "${CMAKE_CURRENT_SOURCE_DIR}/iop/udpfs/udpfs" ${LAUNCHER_MAKE_PROGRAM} UDPFS_IOMAN=1
         COMMENT "Building udpfs_ioman"
     )
 endif()
@@ -186,11 +191,11 @@ if (SMAP)
   list(APPEND IRX_FILES smap.irx ministack.irx)
 
   add_custom_target(smap
-        COMMAND ${CMAKE_COMMAND} -E chdir "${CMAKE_CURRENT_SOURCE_DIR}/iop/udpfs/smap" ${CMAKE_MAKE_PROGRAM}
+        COMMAND ${CMAKE_COMMAND} -E chdir "${CMAKE_CURRENT_SOURCE_DIR}/iop/udpfs/smap" ${LAUNCHER_MAKE_PROGRAM}
         COMMENT "Building smap"
     )
   add_custom_target(ministack
-        COMMAND ${CMAKE_COMMAND} -E chdir "${CMAKE_CURRENT_SOURCE_DIR}/iop/udpfs/ministack" ${CMAKE_MAKE_PROGRAM}
+        COMMAND ${CMAKE_COMMAND} -E chdir "${CMAKE_CURRENT_SOURCE_DIR}/iop/udpfs/ministack" ${LAUNCHER_MAKE_PROGRAM}
         COMMENT "Building ministack"
     )
 endif()
@@ -328,7 +333,9 @@ set_target_properties(launcher_unc PROPERTIES
 # Pack ELF
 add_custom_target(launcher ALL
     DEPENDS launcher_unc
+    BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/launcher.elf"
     COMMAND ${PS2_PACKER} "$<TARGET_FILE:launcher_unc>" "${CMAKE_CURRENT_BINARY_DIR}/launcher.elf"
+    COMMAND ${PYTHON3} "${CMAKE_SOURCE_DIR}/utils/scripts/check_packed_elf.py" "${CMAKE_CURRENT_BINARY_DIR}/launcher.elf"
     COMMENT "Packing launcher.elf"
 )
 

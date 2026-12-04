@@ -6,9 +6,9 @@
 #include <string.h>
 
 #ifdef HOSD
-#define OSDMENU_TITLE "HOSDMenu"
+#define PATCH_TITLE "ROCKET HDD"
 #else
-#define OSDMENU_TITLE "OSDMenu"
+#define PATCH_TITLE "ROCKET"
 #endif
 
 //
@@ -50,7 +50,7 @@ char *getPatchVersion() { return "\ar0.80" GIT_VERSION "\ar0.00"; }
 // Supports dynamic variables that will be updated every time the version menu opens
 customVersionEntry entries[] = {
     {"Video Mode", NULL, getVideoMode, getVideoMode},             //
-    {OSDMENU_TITLE, NULL, getPatchVersion, getPatchVersionProto}, //
+    {PATCH_TITLE, NULL, getPatchVersion, getPatchVersionProto},     //
     {"ROM", romverValue, NULL},                                   //
     {"Emotion Engine", eeRevision, NULL},                         //
     {"Graphics Synthesizer", NULL, getGSRevision, getGSRevision}, //

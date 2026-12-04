@@ -16,10 +16,18 @@ void launchPayload(char *payloadPath);
 // Uses the launcher to execute selected item
 void launchItem(char *item);
 
+// Runs app discovery through the embedded launcher and returns to ROCKET.
+void launchAppScanner(unsigned int deviceMask);
+
 // Uses the launcher to run the disc
 void launchDisc();
 
 // Uses the launcher to run the HDD app
 void launchHDDApplication();
+
+#ifndef HOSD
+// Saves menu visibility after a clean IOP reset, then reloads patched OSDSYS.
+void reloadOSDSYSAfterMenuChange(void);
+#endif
 
 #endif
