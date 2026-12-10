@@ -1,12 +1,138 @@
 #include "settings.h"
 #include "defaults.h"
 #include "gs.h"
+#include <limits.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #define NEWLIB_PORT_AWARE
 #include <fileio.h>
 
 PatcherSettings settings;
+
+#ifndef HOSD
+#define HIDDEN_STATE_HEADER "ROCKET-HIDDEN-1\n"
+#define HIDDEN_STATE_BUFFER_SIZE 4096
+
+static int hiddenMenuItems[CUSTOM_ITEMS];
+static int hiddenMenuItemCount = 0;
+static char hiddenStateDir[] = "mc0:/SYS-CONF";
+static char hiddenStatePath[] = "mc0:/SYS-CONF/ROCKET.HID";
+
+static void updateHiddenStatePath(void) {
+  hiddenStateDir[2] = settings.mcSlot == 1 ? '1' : '0';
+  hiddenStatePath[2] = settings.mcSlot == 1 ? '1' : '0';
+}
+
+int isMenuItemHidden(int itemIdx) {
+  if (itemIdx < 1)
+    return 0;
+
+  for (int i = 0; i < hiddenMenuItemCount; i++) {
+    if (hiddenMenuItems[i] == itemIdx)
+      return 1;
+  }
+  return 0;
+}
+
+int setMenuItemHidden(int itemIdx, int hidden) {
+  if (itemIdx < 1)
+    return -1;
+
+  for (int i = 0; i < hiddenMenuItemCount; i++) {
+    if (hiddenMenuItems[i] != itemIdx)
+      continue;
+
+    if (!hidden) {
+      for (int j = i; j + 1 < hiddenMenuItemCount; j++)
+        hiddenMenuItems[j] = hiddenMenuItems[j + 1];
+      hiddenMenuItemCount--;
+    }
+    return 0;
+  }
+
+  if (hidden) {
+    if (hiddenMenuItemCount >= CUSTOM_ITEMS)
+      return -1;
+    hiddenMenuItems[hiddenMenuItemCount++] = itemIdx;
+  }
+  return 0;
+}
+
+void clearHiddenMenuItems(void) {
+  memset(hiddenMenuItems, 0, sizeof(hiddenMenuItems));
+  hiddenMenuItemCount = 0;
+}
+
+int loadHiddenMenuState(void) {
+  clearHiddenMenuItems();
+  if (!(settings.patcherFlags & FLAG_HIDE_MENU_ITEMS))
+    return 0;
+
+  updateHiddenStatePath();
+  int fd = fioOpen(hiddenStatePath, FIO_O_RDONLY);
+  if (fd < 0)
+    return 0;
+
+  char buffer[HIDDEN_STATE_BUFFER_SIZE];
+  int stateSize = fioLseek(fd, 0, FIO_SEEK_END);
+  fioLseek(fd, 0, FIO_SEEK_SET);
+  if (stateSize <= 0 || stateSize >= (int)sizeof(buffer)) {
+    fioClose(fd);
+    return -1;
+  }
+
+  int bytesRead = fioRead(fd, buffer, stateSize);
+  fioClose(fd);
+  if (bytesRead != stateSize)
+    return -1;
+
+  buffer[stateSize] = '\0';
+  if (strncmp(buffer, HIDDEN_STATE_HEADER, strlen(HIDDEN_STATE_HEADER)))
+    return -1;
+
+  char *line = buffer + strlen(HIDDEN_STATE_HEADER);
+  while (*line) {
+    char *end;
+    long itemIdx = strtol(line, &end, 10);
+    if (end == line)
+      break;
+    if (itemIdx >= 1 && itemIdx <= INT_MAX)
+      setMenuItemHidden((int)itemIdx, 1);
+
+    line = end;
+    while (*line == '\r' || *line == '\n' || *line == ' ' || *line == '\t')
+      line++;
+  }
+
+  return 0;
+}
+
+int saveHiddenMenuState(void) {
+  updateHiddenStatePath();
+
+  char buffer[HIDDEN_STATE_BUFFER_SIZE];
+  int stateSize = snprintf(buffer, sizeof(buffer), HIDDEN_STATE_HEADER);
+  for (int i = 0; i < hiddenMenuItemCount; i++) {
+    int written = snprintf(buffer + stateSize, sizeof(buffer) - stateSize, "%d\n", hiddenMenuItems[i]);
+    if (written < 0 || written >= (int)sizeof(buffer) - stateSize)
+      return -1;
+    stateSize += written;
+  }
+
+  // Embedded configurations can boot without an existing SYS-CONF folder.
+  // Creating it is harmless when it already exists and makes first-run saves
+  // work on a newly formatted memory card.
+  fioMkdir(hiddenStateDir);
+  int fd = fioOpen(hiddenStatePath, FIO_O_WRONLY | FIO_O_CREAT | FIO_O_TRUNC);
+  if (fd < 0)
+    return -1;
+
+  int bytesWritten = fioWrite(fd, buffer, stateSize);
+  fioClose(fd);
+  return bytesWritten == stateSize ? 0 : -1;
+}
+#endif
 
 // Defined in common/defaults.h
 char xfromConfigPath[] = "xfrom:" HOSD_CONF_PATH;
@@ -132,26 +258,37 @@ int loadConfig(void) {
   while (getCNFString(&cnfPos, &name, &value)) {
     if (!strcmp(name, "OSDSYS_menu_x")) {
       settings.menuX = atoi(value);
+      settings.layoutOverrideFlags |= LAYOUT_OVERRIDE_MENU_X;
       continue;
     }
     if (!strcmp(name, "OSDSYS_menu_y")) {
       settings.menuY = atoi(value);
+      settings.layoutOverrideFlags |= LAYOUT_OVERRIDE_MENU_Y;
+      continue;
+    }
+    if (!strcmp(name, "OSDSYS_menu_spacing")) {
+      settings.menuSpacing = atoi(value);
+      settings.layoutOverrideFlags |= LAYOUT_OVERRIDE_MENU_SPACING;
       continue;
     }
     if (!strcmp(name, "OSDSYS_enter_x")) {
       settings.enterX = atoi(value);
+      settings.layoutOverrideFlags |= LAYOUT_OVERRIDE_ENTER_X;
       continue;
     }
     if (!strcmp(name, "OSDSYS_enter_y")) {
       settings.enterY = atoi(value);
+      settings.layoutOverrideFlags |= LAYOUT_OVERRIDE_ENTER_Y;
       continue;
     }
     if (!strcmp(name, "OSDSYS_version_x")) {
       settings.versionX = atoi(value);
+      settings.layoutOverrideFlags |= LAYOUT_OVERRIDE_VERSION_X;
       continue;
     }
     if (!strcmp(name, "OSDSYS_version_y")) {
       settings.versionY = atoi(value);
+      settings.layoutOverrideFlags |= LAYOUT_OVERRIDE_VERSION_Y;
       continue;
     }
     if (!strcmp(name, "OSDSYS_cursor_max_velocity")) {
@@ -180,6 +317,18 @@ int loadConfig(void) {
     }
     if (!strcmp(name, "OSDSYS_num_displayed_items")) {
       settings.displayedItems = atoi(value);
+      continue;
+    }
+    if (!strcmp(name, "OSDSYS_quick_start_item")) {
+      settings.quickStartItem = atoi(value);
+      continue;
+    }
+    if (!strcmp(name, "OSDSYS_quick_start_cover_x")) {
+      settings.quickStartCoverX = atoi(value);
+      continue;
+    }
+    if (!strcmp(name, "OSDSYS_quick_start_cover_y")) {
+      settings.quickStartCoverY = atoi(value);
       continue;
     }
     if (!strcmp(name, "OSDSYS_selected_color")) {
@@ -271,6 +420,36 @@ int loadConfig(void) {
         settings.patcherFlags &= ~(FLAG_SCROLL_MENU);
       continue;
     }
+    if (!strcmp(name, "OSDSYS_adaptive_stock_layout")) {
+      if (atoi(value))
+        settings.patcherFlags |= FLAG_ADAPTIVE_STOCK_LAYOUT;
+      else
+        settings.patcherFlags &= ~(FLAG_ADAPTIVE_STOCK_LAYOUT);
+      continue;
+    }
+#ifndef HOSD
+    if (!strcmp(name, "OSDSYS_cube_menu")) {
+      if (atoi(value))
+        settings.patcherFlags |= FLAG_CUBE_MENU;
+      else
+        settings.patcherFlags &= ~FLAG_CUBE_MENU;
+      continue;
+    }
+#endif
+    if (!strcmp(name, "OSDSYS_hide_menu_entries")) {
+      if (atoi(value))
+        settings.patcherFlags |= FLAG_HIDE_MENU_ITEMS;
+      else
+        settings.patcherFlags &= ~(FLAG_HIDE_MENU_ITEMS);
+      continue;
+    }
+    if (!strcmp(name, "OSDSYS_quick_start_cover")) {
+      if (atoi(value))
+        settings.patcherFlags |= FLAG_QUICK_START_COVER;
+      else
+        settings.patcherFlags &= ~(FLAG_QUICK_START_COVER);
+      continue;
+    }
     if (!strcmp(name, "OSDSYS_Skip_Disc")) {
       if (atoi(value))
         settings.patcherFlags |= FLAG_SKIP_DISC;
@@ -343,6 +522,86 @@ void initVariables() {
     settings.romver[14] = '\0';
     fioClose(fdn);
   }
+
+  int version = 0;
+  for (int i = 0; i < 4; i++) {
+    if (settings.romver[i] < '0' || settings.romver[i] > '9') {
+      version = 0;
+      break;
+    }
+    version = version * 10 + settings.romver[i] - '0';
+  }
+
+  if (version >= 100 && version <= 101)
+    settings.layoutFamily = OSD_LAYOUT_FAMILY_PROTOKERNEL;
+  else if (version >= 110 && version <= 150)
+    settings.layoutFamily = OSD_LAYOUT_FAMILY_EARLY;
+  else if (version >= 160 && version < 190)
+    settings.layoutFamily = OSD_LAYOUT_FAMILY_MIDDLE;
+  else if (version >= 190)
+    settings.layoutFamily = OSD_LAYOUT_FAMILY_LATE;
+}
+
+// Loads generated application names after the main configuration. Only menu
+// names are accepted here, so a generated file cannot change global ROCKET
+// behavior. Manual entries win when an item ID conflicts.
+int loadAppsConfig(void) {
+#ifdef HOSD
+  return 0;
+#else
+  static char appsCnfPath[] = ROCKET_APPS_CONF_PATH;
+  appsCnfPath[2] = settings.mcSlot == 1 ? '1' : '0';
+
+  int fd = fioOpen(appsCnfPath, FIO_O_RDONLY);
+  if (fd < 0)
+    return 0;
+
+  int cnfSize = fioLseek(fd, 0, FIO_SEEK_END);
+  if (cnfSize <= 0 || cnfSize >= 0x40000) {
+    fioClose(fd);
+    return -1;
+  }
+
+  char *cnfPos = (void *)0x1000000;
+  fioLseek(fd, 0, FIO_SEEK_SET);
+  if (fioRead(fd, cnfPos, cnfSize) != cnfSize) {
+    fioClose(fd);
+    return -1;
+  }
+  fioClose(fd);
+  cnfPos[cnfSize] = '\0';
+
+  char *cursor = cnfPos;
+  char *name;
+  char *value;
+  while (settings.menuItemCount < CUSTOM_ITEMS && getCNFString(&cursor, &name, &value)) {
+    if (strncmp(name, "name_OSDSYS_ITEM_", 17) || !value[0])
+      continue;
+
+    int itemIdx = atoi(&name[17]);
+    if (itemIdx < 1)
+      continue;
+
+    int duplicate = 0;
+    for (int i = 0; i < settings.menuItemCount; i++) {
+      if (settings.menuItemIdx[i] == itemIdx || !strcmp(settings.menuItemName[i], value)) {
+        duplicate = 1;
+        break;
+      }
+    }
+    if (duplicate)
+      continue;
+
+    int menuIdx = settings.menuItemCount++;
+    strncpy(settings.menuItemName[menuIdx], value, NAME_LEN - 1);
+    settings.menuItemName[menuIdx][NAME_LEN - 1] = '\0';
+    settings.menuItemIdx[menuIdx] = itemIdx;
+    settings.menuItemSource[menuIdx] = MENU_ITEM_SOURCE_DISCOVERED;
+  }
+
+  memset(cnfPos, 0, cnfSize);
+  return 0;
+#endif
 }
 
 // Loads defaults
@@ -353,6 +612,7 @@ void initConfig(void) {
   settings.boot = OSD_BOOT_DEFAULT;
   settings.menuX = 320;
   settings.menuY = 110;
+  settings.menuSpacing = 20;
   settings.enterX = 30;
   settings.enterY = -1;
   settings.versionX = -1;
@@ -372,13 +632,21 @@ void initConfig(void) {
   settings.colorUnselected[2] = 0x33;
   settings.colorUnselected[3] = 0x80;
   settings.displayedItems = 7;
+  settings.quickStartItem = 1;
+  settings.quickStartCoverX = 52;
+  settings.quickStartCoverY = 124;
   for (int i = 0; i < CUSTOM_ITEMS; i++) {
     settings.menuItemName[i][0] = '\0';
     settings.menuItemIdx[i] = 0;
+    settings.menuItemSource[i] = MENU_ITEM_SOURCE_MAIN;
   }
   settings.menuItemCount = 0;
+  settings.layoutOverrideFlags = 0;
+  settings.layoutFamily = OSD_LAYOUT_FAMILY_UNKNOWN;
   settings.romver[0] = '\0';
 #ifndef HOSD
+  clearHiddenMenuItems();
+  settings.bootPath[0] = '\0';
   settings.dkwdrvPath[0] = '\0'; // Can be null
   settings.mcSlot = 0;
 #endif

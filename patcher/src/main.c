@@ -5,6 +5,11 @@
 #include "patches_common.h"
 #include "patches_osdmenu.h"
 #include "psx.h"
+#include "quick_start_cover.h"
+#include "cube_menu.h"
+#ifndef HOSD
+#include "quick_play.h"
+#endif
 #include "settings.h"
 #include "splash.h"
 #include <kernel.h>
@@ -34,6 +39,12 @@ int main(int argc, char *argv[]) {
   // Set OSDMenu & OSDSYS default settings for configurable items
   initConfig();
 
+  // Preserve the launch path so the app scanner can return to ROCKET.
+  if (argc > 0 && argv[0]) {
+    strncpy(settings.bootPath, argv[0], sizeof(settings.bootPath) - 1);
+    settings.bootPath[sizeof(settings.bootPath) - 1] = '\0';
+  }
+
   // Guess MC slot from argv[0]
   if (!strncmp(argv[0], "mc0", 3))
     settings.mcSlot = 0;
@@ -47,6 +58,25 @@ int main(int argc, char *argv[]) {
   if (!isPSX) {
     // If not, read config file
     loadConfig();
+    loadAppsConfig();
+    loadHiddenMenuState();
+    if (settings.patcherFlags & FLAG_CUBE_MENU) {
+      uintptr_t stage = (USER_MEM_END_ADDR - ROCKET_CUBE_ASSET_BYTES) & ~((uintptr_t)63);
+      if (rocketCubeMenuStageAssets((void *)stage, USER_MEM_END_ADDR - stage))
+        settings.patcherFlags &= ~FLAG_CUBE_MENU;
+      else {
+        settings.patcherFlags &= ~FLAG_QUICK_START_COVER;
+        char quickPlayPath[]="mc0:/APP_LUNA/QUICKPLAY.DAT";
+        quickPlayPath[2]=settings.mcSlot==1?'1':'0';
+        rocketQuickPlayStage(quickPlayPath,rocketCubeMenuCoverPixels(),ROCKET_QUICK_PLAY_PIXELS);
+      }
+    }
+    if (settings.patcherFlags & FLAG_QUICK_START_COVER) {
+      uintptr_t coverStageAddress = (USER_MEM_END_ADDR - QUICK_START_COVER_BYTES) & ~((uintptr_t)63);
+      char coverPath[] = "mc0:/APP_LUNA/QUICKSTART.RCOV";
+      coverPath[2] = settings.mcSlot == 1 ? '1' : '0';
+      quickStartCoverStage(coverPath, (void *)coverStageAddress, USER_MEM_END_ADDR - coverStageAddress);
+    }
     showSplash();
     // Try to load OSDR
     loadOSDR();
@@ -123,6 +153,11 @@ int main(int argc, char *argv[]) {
 
   // Read config file
   loadConfig();
+
+  if (settings.patcherFlags & FLAG_QUICK_START_COVER) {
+    uintptr_t coverStageAddress = (EXTRA_RELOC_ADDR + size_launcher_elf + size_legacy_ps2atad_irx + 63) & ~((uintptr_t)63);
+    quickStartCoverStage("pfs0:" HOSD_QUICK_START_COVER_PATH, (void *)coverStageAddress, USER_MEM_END_ADDR - coverStageAddress);
+  }
 
   fileXioUmount("pfs0:");
 

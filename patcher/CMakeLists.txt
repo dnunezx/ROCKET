@@ -31,9 +31,14 @@ endif()
 set(PATCHER_CNF_FILE "" CACHE STRING "Path to embedded CNF file")
 set(PATCHER_KELF_TYPE "fmcb" CACHE STRING "KELF type (fmcb, etc.)")
 
-# Get git version
-find_package(Git)
-if(GIT_FOUND)
+# Use the project release version when available, with git metadata as a
+# compatibility fallback for downstream builds that do not include VERSION.
+if(ROCKET_RELEASE_VERSION)
+  set(GIT_VERSION "${ROCKET_RELEASE_VERSION}")
+else()
+  find_package(Git)
+endif()
+if(NOT GIT_VERSION AND GIT_FOUND)
   execute_process(
         COMMAND ${GIT_EXECUTABLE} describe --always --dirty --tags --exclude nightly
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
@@ -41,7 +46,8 @@ if(GIT_FOUND)
         OUTPUT_STRIP_TRAILING_WHITESPACE
         ERROR_QUIET
     )
-else()
+endif()
+if(NOT GIT_VERSION)
   set(GIT_VERSION "unknown")
 endif()
 
@@ -53,6 +59,7 @@ set(EE_SOURCES
     ${PATCHER_SOURCE_DIR}/src/launcher.c
     ${PATCHER_SOURCE_DIR}/src/patches_common.c
     ${PATCHER_SOURCE_DIR}/src/patches_fmcb.c
+    ${PATCHER_SOURCE_DIR}/src/quick_start_cover.c
     ${PATCHER_SOURCE_DIR}/src/gs.c
     ${PATCHER_SOURCE_DIR}/src/patches_browser.c
     ${PATCHER_SOURCE_DIR}/src/patches_gs.c
@@ -65,6 +72,14 @@ set(EE_SOURCES
     ${PATCHER_SOURCE_DIR}/../common/src/psxinit.c
     ${PATCHER_SOURCE_DIR}/src/splash.c
 )
+
+if(NOT PATCHER_HOSD)
+  list(APPEND EE_SOURCES
+      ${PATCHER_SOURCE_DIR}/src/cube_menu.c
+      ${PATCHER_SOURCE_DIR}/src/quick_play.c
+      ${PATCHER_SOURCE_DIR}/src/power_button.c
+  )
+endif()
 
 # HOSDMenu build
 set(EE_LIBS)
@@ -80,8 +95,9 @@ if(PATCHER_HOSD)
         legacy_ps2atad.irx
     )
   # Build the legacy atad module
+  find_program(LEGACY_MAKE_PROGRAM NAMES make gmake REQUIRED)
   add_custom_target(legacy_ps2atad
-        COMMAND ${CMAKE_COMMAND} -E chdir "${PATCHER_SOURCE_DIR}/iop/atad" ${CMAKE_MAKE_PROGRAM}
+        COMMAND ${CMAKE_COMMAND} -E chdir "${PATCHER_SOURCE_DIR}/iop/atad" ${LEGACY_MAKE_PROGRAM}
         BYPRODUCTS "${PATCHER_SOURCE_DIR}/iop/atad/ps2atad.irx"
         COMMENT "Building legacy ps2atad"
     )
@@ -172,6 +188,7 @@ endif()
 target_include_directories(${patcher_unc_target} PRIVATE
     ${CMAKE_SOURCE_DIR}/common/include
     ${PATCHER_SOURCE_DIR}/include
+    $ENV{GSKIT}/include
 )
 
 target_compile_options(${patcher_unc_target} PRIVATE
@@ -214,6 +231,7 @@ set(PATCHER_LINK_LIBS
     pthreadglue
     iopreboot
     z
+    m
 )
 # Add fileXio only for HOSDMenu build
 if(PATCHER_HOSD)

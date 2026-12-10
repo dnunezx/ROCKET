@@ -1,11 +1,17 @@
-# OSDMenu CMake configuration
+# ROCKET CMake configuration (OSDMenu-compatible targets)
 cmake_minimum_required(VERSION 3.13)
+
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" ROCKET_RELEASE_VERSION LIMIT_COUNT 1)
+if(NOT ROCKET_RELEASE_VERSION)
+  message(FATAL_ERROR "VERSION is missing or empty")
+endif()
+message(STATUS "ROCKET version: ${ROCKET_RELEASE_VERSION}")
 
 option(RELEASE "Build release package" OFF)
 
 include($ENV{PS2SDK}/ps2dev.cmake)
 set(BIN2C "$ENV{PS2SDK}/bin/bin2c")
-set(PS2_PACKER "$ENV{PS2DEV}/bin/ps2-packer")
+set(PS2_PACKER "$ENV{PS2DEV}/bin/ps2-packer" CACHE FILEPATH "PS2 ELF packer executable")
 
 include(${CMAKE_SOURCE_DIR}/cmake/functions.cmake)
 
@@ -16,7 +22,7 @@ string(REGEX REPLACE "  +" " " CLEANED_LINKER_FLAGS "${CLEANED_LINKER_FLAGS}")
 string(STRIP "${CLEANED_LINKER_FLAGS}" CLEANED_LINKER_FLAGS)
 set(CMAKE_EXE_LINKER_FLAGS_INIT "${CLEANED_LINKER_FLAGS}")
 
-project(OSDMenu C ASM)
+project(ROCKET C ASM)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 # Find Python 3 for KELF signing

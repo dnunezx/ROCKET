@@ -14,7 +14,7 @@
 #include <string.h>
 
 // Defined in common/defaults.h
-char cnfPath[sizeof(CONF_PATH) + 6] = {0};
+char cnfPath[PATH_MAX] = {0};
 
 // Loads ELF specified in OSDMENU.CNF on the memory card or on the APA partition specified in HOSD_CONF_PARTITION
 // Supported osdm prefixes are:
@@ -30,10 +30,16 @@ int handleOSDM(int argc, char *argv[]) {
   int target = 0;
   int targetIdx = 0;
   int targetSize = 0;
+  int generatedConfig = 0;
   switch (argv[0][5]) {
   case 'd':
     // Configuration file on MC/HDD
     res = sscanf(argv[0], "osdm:d%d:%d", &target, &targetIdx);
+    break;
+  case 'r':
+    // Generated ROCKET-APPS.CNF on a memory card
+    res = sscanf(argv[0], "osdm:r%d:%d", &target, &targetIdx);
+    generatedConfig = 1;
     break;
   case 'a':
     // Embedded configuration file
@@ -53,7 +59,14 @@ int handleOSDM(int argc, char *argv[]) {
     // Init file from memory
     file = fmemopen((void *)target, targetSize, "r");
   } else {
-    if (target == 9) {
+    if (generatedConfig && target < 2) {
+      if ((res = initModules(Device_Basic | Device_CDROM)))
+        return res;
+
+      strcpy(cnfPath, ROCKET_APPS_CONF_PATH);
+      cnfPath[2] = target == 1 ? '1' : '0';
+      settings.mcHint = target == 1 ? 1 : 0;
+    } else if (target == 9) {
       settings.deviceHint = Device_APA;
 
       // Handle HOSDMenu launch

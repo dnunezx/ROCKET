@@ -4,7 +4,11 @@
 #include "init.h"
 #include "patches_common.h"
 #include "patches_osdmenu.h"
+#include "rocket_scan.h"
 #include "settings.h"
+#ifndef HOSD
+#include "power_button.h"
+#endif
 #include <kernel.h>
 #include <loadfile.h>
 #include <malloc.h>
@@ -30,6 +34,10 @@ void launchPayload(char *payloadPath) {
 
 // Executes selected item by passing it to the launcher
 void launchItem(char *item) {
+#ifndef HOSD
+  rocketPowerButtonDisarm();
+  int isAppScan = !strncmp(item, ROCKET_SCAN_COMMAND, strlen(ROCKET_SCAN_COMMAND));
+#endif
   DisableIntc(3);
   DisableIntc(2);
 
@@ -57,6 +65,13 @@ void launchItem(char *item) {
   FlushCache(0);
   FlushCache(2);
 
+  // OSDSYS replaces the patcher's original fileIO environment. Restore the
+  // memory-card stack before preserving popup edits for a scanner run.
+#ifndef HOSD
+  if (isAppScan && initModules() >= 0)
+    saveHiddenMenuState();
+#endif
+
   // Build argv for the launcher
   if (strcmp(item, "cdrom")) {
     if (!strncmp(item, "osdm", 4))
@@ -64,8 +79,13 @@ void launchItem(char *item) {
     else {
       argv[argc++] = "";
       argv[argc++] = item;
-      // For generic paths, add -appid flag if app game ID is enabled
-      argv[argc++] = (settings.patcherFlags & FLAG_APP_GAMEID) ? "-appid" : "";
+#ifndef HOSD
+      if (isAppScan)
+        argv[argc++] = settings.bootPath;
+      else
+#endif
+        // For generic paths, add -appid flag if app game ID is enabled
+        argv[argc++] = (settings.patcherFlags & FLAG_APP_GAMEID) ? "-appid" : "";
     }
   } else {
     // Handle CDROM
@@ -115,6 +135,16 @@ void launchItem(char *item) {
   Exit(-1);
 }
 
+#ifndef HOSD
+void launchAppScanner(unsigned int deviceMask) {
+  static char scanCommand[32];
+  int outputSlot = settings.mcSlot == 1 ? 1 : 0;
+  snprintf(scanCommand, sizeof(scanCommand), ROCKET_SCAN_COMMAND ":%u:%d", deviceMask, outputSlot);
+
+  launchItem(scanCommand);
+}
+#endif
+
 // Uses the launcher to run the disc
 void launchDisc() { launchItem("cdrom"); }
 
@@ -128,6 +158,46 @@ void launchHDDApplication() {
   snprintf(path, 100, "%s%s:%s", (char *)0x1f009c, (char *)0x1f00a4, (char *)0x1f00c6);
   launchItem(path);
 }
+
+#ifndef HOSD
+// Applies runtime menu-visibility changes without modifying OSDSYS's live menu
+// table. OSDSYS has already replaced the IOP environment used by the patcher,
+// so tear it down first, restore a known fileIO stack, persist the state, and
+// boot a freshly patched clock menu.
+void reloadOSDSYSAfterMenuChange(void) {
+  DisableIntc(3);
+  DisableIntc(2);
+
+  uint32_t tID = GetThreadId();
+  ChangeThreadPriority(tID, 0);
+  CancelWakeupThread(tID);
+  for (int i = 0; i < 0x100; i++) {
+    if (i != tID) {
+      TerminateThread(i);
+      DeleteThread(i);
+    }
+  }
+
+  restoreGSVideoMode();
+  deinitOSDSYS();
+  gsInit(settings.videoMode);
+  ResetEE(0x7F);
+  FlushCache(0);
+  FlushCache(2);
+
+  if (initModules() < 0)
+    Exit(-1);
+
+  // A persistence failure must not strand the user outside ROCKET. The
+  // in-memory visibility state still applies to this reload; a later cold boot
+  // simply falls back to the last successfully saved state.
+  saveHiddenMenuState();
+
+  char *reloadArgs[] = {"rom0:", "BootClock"};
+  launchOSDSYS(2, reloadArgs);
+  Exit(-1);
+}
+#endif
 
 //
 // All of the following code is a modified version of elf.c from PS2SDK with unneeded bits removed

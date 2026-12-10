@@ -47,6 +47,9 @@ int handlePATINFO(int argc, char *argv[]);
 // Loads ELF from the .CNF file in CWD
 int handleQuickboot(char *cnfPath);
 
+// Scans selected devices and writes ROCKET-APPS.CNF.
+int handleRocketScan(int argc, char *argv[]);
+
 // handler_udpfs.c
 //
 // Loads ELF from UDPFS device

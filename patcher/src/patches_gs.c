@@ -1,6 +1,10 @@
 #include "gs.h"
+#include "dprintf.h"
 #include "patches_common.h"
 #include "patterns_gs.h"
+#include "quick_start_cover.h"
+#include "cube_menu.h"
+#include "settings.h"
 #include <debug.h>
 
 //
@@ -22,6 +26,53 @@ typedef struct {
 
 static void (*origSetGsCrt)(short int interlace, short int mode, short int ffmd) = NULL;
 static GSVideoMode selectedMode = 0;
+
+static void (*originalGsPutDrawEnv)(void *drawEnvPacket) = NULL;
+
+static void rocketGsPutDrawEnv(void *drawEnvPacket) {
+  if (settings.patcherFlags & FLAG_QUICK_START_COVER)
+    quickStartCoverCaptureDrawEnv(drawEnvPacket);
+#ifndef HOSD
+  if (settings.patcherFlags & FLAG_CUBE_MENU)
+    rocketCubeMenuCaptureDrawEnv(drawEnvPacket);
+#endif
+  originalGsPutDrawEnv(drawEnvPacket);
+}
+
+void patchGSFramebufferTracking(uint8_t *osd) {
+  uint8_t *ptr = findPatternWithMask(osd, 0x100000, (uint8_t *)patternGsPutDispEnv, (uint8_t *)patternGsPutDispEnv_mask,
+                                     sizeof(patternGsPutDispEnv));
+  if (!ptr) {
+    DPRINTF("[ROCKET cover] sceGsSwapDBuff pattern not found\n");
+    return;
+  }
+
+  // sceGsSwapDBuff has one sceGsPutDrawEnv call in each buffer branch.
+  // The original pattern covered only the first branch, leaving buffer 0
+  // untracked on ROMs that spend their menu frames on that path.
+  uint32_t drawInstruction1 = _lw((uint32_t)(ptr + 16));
+  uint32_t drawInstruction0 = _lw((uint32_t)(ptr + 32));
+  if ((drawInstruction1 & 0xfc000000) != 0x0c000000 || (drawInstruction0 & 0xfc000000) != 0x0c000000) {
+    DPRINTF("[ROCKET cover] drawenv calls invalid at %08x: %08x/%08x\n", (uint32_t)ptr, drawInstruction1, drawInstruction0);
+    return;
+  }
+
+  void (*drawTarget1)(void *drawEnvPacket) = (void *)((drawInstruction1 & 0x03ffffff) << 2);
+  void (*drawTarget0)(void *drawEnvPacket) = (void *)((drawInstruction0 & 0x03ffffff) << 2);
+  if (drawTarget1 == rocketGsPutDrawEnv || drawTarget0 == rocketGsPutDrawEnv)
+    return;
+  if (drawTarget1 != drawTarget0) {
+    DPRINTF("[ROCKET cover] drawenv targets differ: %08x/%08x\n", (uint32_t)drawTarget1, (uint32_t)drawTarget0);
+    return;
+  }
+  originalGsPutDrawEnv = drawTarget1;
+  DPRINTF("[ROCKET cover] drawenv hooks %08x/%08x -> %08x\n", (uint32_t)(ptr + 16), (uint32_t)(ptr + 32),
+          (uint32_t)drawTarget1);
+
+  uint32_t drawReplacement = 0x0c000000 | (((uint32_t)rocketGsPutDrawEnv >> 2) & 0x03ffffff);
+  _sw(drawReplacement, (uint32_t)(ptr + 16));
+  _sw(drawReplacement, (uint32_t)(ptr + 32));
+}
 
 // Using dedicated functions instead of switching on selectedMode because SetGsCrt is executed in kernel mode
 static void setGsCrt480p(short int interlace, short int mode, short int ffmd) {
