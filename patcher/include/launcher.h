@@ -15,6 +15,7 @@ void launchPayload(char *payloadPath);
 
 // Uses the launcher to execute selected item
 void launchItem(char *item);
+void launchItemWithArgument(char *item, char *argument);
 
 // Runs app discovery through the embedded launcher and returns to ROCKET.
 void launchAppScanner(unsigned int deviceMask);

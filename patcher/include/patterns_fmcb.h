@@ -81,6 +81,27 @@ static uint32_t patternNativeFontScale_mask[] = {
     0xffffffff, 0xffff0000, 0xffffffff, 0xffff0000, 0xffffffff,
     0xffffffff, 0xffffffff, 0xffff0000, 0xfc000000, 0xffff0000
 };
+
+// Native clock sprite renderer and the instruction sequence that loads its radii.
+static uint32_t patternStockOrbDraw[] = {
+    0x27bdff00, 0x0080182d, 0xffbe00c0, 0xffb700b0, 0xffb600a0,
+    0xffb50090, 0x3c160000, 0xffb40080, 0xffb30070, 0xffb20060, 0xffb10050
+};
+static uint32_t patternStockOrbDraw_mask[] = {
+    0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff,
+    0xffffffff, 0xffff0000, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff
+};
+static uint32_t patternStockOrbRadius[] = {
+    0x3c010000, // lui   at, upper half of radius
+    0x44811800, // mtc1  at, f3
+    0x000327c2, 0x00021140, 0x00641821, 0x24420010,
+    0x4603b0c2, // mul.s f3, f22, f3
+    0x00a22821
+};
+static uint32_t patternStockOrbRadius_mask[] = {
+    0xffff0000, 0xffffffff, 0xffffffff, 0xffffffff,
+    0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff
+};
 #endif
 
 // Patterns for patching the draw functions for bottom button prompts

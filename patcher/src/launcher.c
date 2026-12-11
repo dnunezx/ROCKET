@@ -33,7 +33,7 @@ void launchPayload(char *payloadPath) {
 }
 
 // Executes selected item by passing it to the launcher
-void launchItem(char *item) {
+void launchItemWithArgument(char *item, char *argument) {
 #ifndef HOSD
   rocketPowerButtonDisarm();
   int isAppScan = !strncmp(item, ROCKET_SCAN_COMMAND, strlen(ROCKET_SCAN_COMMAND));
@@ -79,6 +79,8 @@ void launchItem(char *item) {
     else {
       argv[argc++] = "";
       argv[argc++] = item;
+      if (argument)
+        argv[argc++] = argument;
 #ifndef HOSD
       if (isAppScan)
         argv[argc++] = settings.bootPath;
@@ -134,6 +136,8 @@ void launchItem(char *item) {
   LoadELFFromFile(argc, argv);
   Exit(-1);
 }
+
+void launchItem(char *item) { launchItemWithArgument(item, NULL); }
 
 #ifndef HOSD
 void launchAppScanner(unsigned int deviceMask) {

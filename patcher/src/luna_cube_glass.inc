@@ -112,7 +112,7 @@ static void cubeTarget(int target) {
   p[8]=GS_SETREG_ZBUF(gsGlobal->ZBuffer/8192,gsGlobal->PSMZ&15,1);
   p[9]=gsGlobal->PrimContext?GS_ZBUF_2:GS_ZBUF_1;
 }
-static void cubeBind(GSTEXTURE *t,int managed,int repeat) {
+static void cubeBindTexture(GSTEXTURE *t,int managed,int repeat,int textureAlpha) {
   if(managed)bindTextureSafe(gsGlobal,t);
   int tw=0,th=0;
   while((1<<tw)<t->Width)tw++;
@@ -121,7 +121,7 @@ static void cubeBind(GSTEXTURE *t,int managed,int repeat) {
   cubeTextureScaleY=t->Height/(float)(1<<th);
   u64 *p=cubePacket(5);
   p[0]=0;p[1]=GS_TEXFLUSH;
-  p[2]=GS_SETREG_TEX0(t->Vram/256,t->TBW,t->PSM,tw,th,1,0,0,0,0,0,0);
+  p[2]=GS_SETREG_TEX0(t->Vram/256,t->TBW,t->PSM,tw,th,textureAlpha,0,0,0,0,0,0);
   p[3]=gsGlobal->PrimContext?GS_TEX0_2:GS_TEX0_1;
   p[4]=GS_SETREG_TEX1(1,0,1,1,0,0,0);
   p[5]=gsGlobal->PrimContext?GS_TEX1_2:GS_TEX1_1;
@@ -133,6 +133,9 @@ static void cubeBind(GSTEXTURE *t,int managed,int repeat) {
   p[7]=gsGlobal->PrimContext?GS_CLAMP_2:GS_CLAMP_1;
   /* CT24 main-screen samples have full alpha. */
   p[8]=GS_SETREG_TEXA(0x80,0,0x80);p[9]=GS_TEXA;
+}
+static void cubeBind(GSTEXTURE *t,int managed,int repeat) {
+  cubeBindTexture(t,managed,repeat,1);
 }
 static void cubeBlend(int mode) {
   /* Native mode 0 -> 0x0a, 1 -> 0x44, 2 -> 0x48, 7 -> 0x49.
@@ -147,9 +150,10 @@ static void cubeClearWork(void) {
       cubeWork[cubeRenderTarget].Height,0,GS_SETREG_RGBA(0,0,0,0));
   gsGlobal->PrimAlphaEnable=alpha;
 }
-static void cubeEmit(const CubePoint *p,const float uv[][2],int count,u64 color,int blend) {
+static void cubeEmitGradient(const CubePoint *p,const float uv[][2],int count,
+                             u64 firstColor,u64 lastColor,int blend) {
   u64 *q=cubePacket(1+count*3);
-  q[0]=4|16|(blend?64:0)|(gsGlobal->PrimContext<<9);q[1]=GS_PRIM;
+  q[0]=4|16|(firstColor!=lastColor?8:0)|(blend?64:0)|(gsGlobal->PrimContext<<9);q[1]=GS_PRIM;
   for(int i=0;i<count;i++) {
     float x=p[i].x,y=p[i].y;
     if(cubeRenderTarget<0) {x=cubeSX(x);y=cubeSY(y);}
@@ -162,10 +166,14 @@ static void cubeEmit(const CubePoint *p,const float uv[][2],int count,u64 color,
     q[k]=(u64)cubeFloatBits(uv[i][0]*cubeTextureScaleX*reciprocal)|
       ((u64)cubeFloatBits(uv[i][1]*cubeTextureScaleY*reciprocal)<<32);
     q[k+1]=GS_ST;
+    u64 color=i<2?firstColor:lastColor;
     q[k+2]=(color&0xffffffffULL)|((u64)cubeFloatBits(reciprocal)<<32);q[k+3]=GS_RGBAQ;
     q[k+4]=GS_SETREG_XYZ2(gsKit_float_to_int_x(gsGlobal,x),gsKit_float_to_int_y(gsGlobal,y),3);
     q[k+5]=GS_XYZ2;
   }
+}
+static void cubeEmit(const CubePoint *p,const float uv[][2],int count,u64 color,int blend) {
+  cubeEmitGradient(p,uv,count,color,color,blend);
 }
 static void cubeBlit(GSTEXTURE *texture,float u0,float v0,float u1,float v1,float alpha,int mode) {
   const CubeGlass *s=cubeRenderScene;
@@ -330,11 +338,13 @@ static int cubeGlassOutline(const CubeGlass *s,CubeVec camera,CubePoint *inner,C
     vertex=next;
   }
   if(vertex!=first||mask||count<3)return 0;
+  for(int i=0;i<count;i++)if(inner[i].depth<16)return 0;
+  if(!outer)return count;
+
   CubePoint center=cubeProject(s->position,camera);
   float nx[8],ny[8];
   for(int i=0;i<count;i++) {
     CubePoint a=inner[i],b=inner[(i+1)%count];
-    if(a.depth<16||b.depth<16)return 0;
     float x=a.y-b.y,y=b.x-a.x,len=sqrtf(x*x+y*y);
     if(len<.001f)return 0;
     x/=len;y/=len;
@@ -355,6 +365,47 @@ static int cubeGlassOutline(const CubeGlass *s,CubeVec camera,CubePoint *inner,C
   }
   return count;
 }
+
+static void cubeGlassAntialias(const CubeGlass *s,CubePoint center,const CubePoint *outline,int count) {
+  float pixelScaleX=gsGlobal->Width/640.0f,pixelScaleY=rocketFramebufferHeight/480.0f;
+  float widest=0;
+  for(int i=0;i<count;i++) {
+    CubePoint a=outline[i],b=outline[(i+1)%count];
+    float dx=(b.x-a.x)*pixelScaleX,dy=(b.y-a.y)*pixelScaleY;
+    float length=sqrtf(dx*dx+dy*dy);
+    if(length<.001f)return;
+    float x=(center.x-a.x)*pixelScaleX,y=(center.y-a.y)*pixelScaleY;
+    widest=fmaxf(widest,fabsf(dx*y-dy*x)/length);
+  }
+
+  // Contract toward the projected center to keep the inset convex at grazing angles.
+  // The blend is at most one physical framebuffer pixel wide, including in field modes.
+  float insetFraction=1/fmaxf(2,widest);
+  CubePoint inset[8];
+  for(int i=0;i<count;i++)inset[i]=(CubePoint){
+    outline[i].x+(center.x-outline[i].x)*insetFraction,
+    outline[i].y+(center.y-outline[i].y)*insetFraction,500};
+
+  // Restore the captured background only at the silhouette. Vertex alpha controls
+  // coverage independently of the alpha channel in the OSDSYS framebuffer.
+  cubeBindTexture(&cubeWork[1],0,0,0);
+  cubeBlend(1);
+  const u64 edgeColor=cubeColor(128,128,128,.75f);
+  const u64 interiorColor=cubeColor(128,128,128,0);
+  const float invWidth=1/s->width,invHeight=1/s->height;
+  for(int i=0;i<count;i++) {
+    int next=(i+1)%count;
+    CubePoint band[4]={outline[i],outline[next],inset[i],inset[next]};
+    float uv[4][2];
+    for(int j=0;j<4;j++) {
+      uv[j][0]=(band[j].x-s->left)*invWidth;
+      uv[j][1]=(band[j].y-s->top)*invHeight;
+      band[j].depth=500;
+    }
+    cubeEmitGradient(band,uv,4,edgeColor,interiorColor,1);
+  }
+}
+
 static void cubeGlowQuad(const CubePoint *p,const float uv[][2],float alpha) {
   /* Four quarter-pixel samples soften raster stair steps without blurring the
    * glass or background. Glow is a screen-space overlay, so use affine UVs. */
@@ -376,10 +427,8 @@ static void cubeGlowQuad(const CubePoint *p,const float uv[][2],float alpha) {
     cubeEmit(shifted,uv,4,cubeColor(128,128,128,alpha*.25f*weight),1);
   }
 }
-static void cubeGlassHighlight(const CubeGlass *s,CubeVec camera) {
-  if(s->highlight<=0)return;
-  CubePoint inner[8],outer[8];int count=cubeGlassOutline(s,camera,inner,outer);
-  if(!count)return;
+static void cubeGlassHighlight(const CubeGlass *s,const CubePoint *inner,const CubePoint *outer,int count) {
+  if(s->highlight<=0||!count)return;
   cubeBind(&cubeMaterial[3],1,0);cubeBlend(2);
   float glow=cubeGlassGlowWidth(s);
   CubePoint feather[8];
@@ -404,8 +453,10 @@ static void cubeGlassHighlight(const CubeGlass *s,CubeVec camera) {
     cubeGlowQuad(rim,rimUV,s->fade*s->highlight);
   }
 }
-static void cubeGlassDraw(const CubeGlass *s,CubeVec camera) {
+static void cubeGlassDraw(const CubeGlass *s,CubeVec camera,int maxWorkWidth,int maxWorkHeight) {
   if(!cubeWorkReady||s->fade<=0||s->left>640||s->top>480||s->left+s->width<0||s->top+s->height<0)return;
+  CubePoint outline[8],halo[8];
+  int outlineCount=cubeGlassOutline(s,camera,outline,s->highlight>0?halo:NULL);
   /* Render approximately two samples per output pixel. Small/distant cubes
    * use smaller surfaces, avoiding the cost of clearing two full work pages
    * for every cube. Quantize width to the GS's 64-pixel framebuffer stride. */
@@ -414,8 +465,8 @@ static void cubeGlassDraw(const CubeGlass *s,CubeVec camera) {
   workWidth=(workWidth+63)&~63;workHeight=(workHeight+15)&~15;
   if(workWidth<64)workWidth=64;
   if(workHeight<32)workHeight=32;
-  if(workWidth>ROCKET_CUBE_WORK_WIDTH)workWidth=ROCKET_CUBE_WORK_WIDTH;
-  if(workHeight>ROCKET_CUBE_WORK_HEIGHT)workHeight=ROCKET_CUBE_WORK_HEIGHT;
+  if(workWidth>maxWorkWidth)workWidth=maxWorkWidth;
+  if(workHeight>maxWorkHeight)workHeight=maxWorkHeight;
   for(int i=0;i<2;i++) {
     cubeWork[i].Width=workWidth;cubeWork[i].Height=workHeight;cubeWork[i].TBW=workWidth/64;
   }
@@ -438,17 +489,19 @@ static void cubeGlassDraw(const CubeGlass *s,CubeVec camera) {
     cubeGlassFaces(s,camera,CUBE_REFLECTION_BACK,offset,intensity);
   }
   cubeTarget(0);cubeBlit(&cubeWork[1],0,0,1,1,1,0x202);
-  if(s->fade<.99f) {
+  if(s->fade<.99f||outlineCount) {
     cubeTarget(1);cubeClearWork();
     cubeBlit(&cubeScreen,s->left/640,s->top/480,(s->left+s->width)/640,(s->top+s->height)/480,1,0);
   }
   cubeTarget(-1);cubeGlassFaces(s,camera,CUBE_REFRACTION_FRONT,(CubeVec){0,0,0},1);
   if(s->fade<.99f)cubeBlit(&cubeWork[1],0,0,1,1,1-s->fade,1);
-  cubeTarget(1);cubeClearWork();
+  // Refraction is complete, so reuse its work page and retain the background for the edge blend.
+  cubeTarget(0);cubeClearWork();
   cubeGlassFaces(s,camera,CUBE_REFLECTION_FRONT,(CubeVec){0,0,0},1);
-  cubeTarget(-1);cubeBlit(&cubeWork[1],0,0,1,1,s->fade,2);
+  cubeTarget(-1);cubeBlit(&cubeWork[0],0,0,1,1,s->fade,2);
   cubeGlassFaces(s,camera,CUBE_GLOSS,(CubeVec){0,0,0},1);
-  cubeGlassHighlight(s,camera);
+  if(outlineCount)cubeGlassAntialias(s,cubeProject(s->position,camera),outline,outlineCount);
+  cubeGlassHighlight(s,outline,halo,outlineCount);
 }
 static void cubeRestoreGlassState(void) {
   cubeTarget(-1);

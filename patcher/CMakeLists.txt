@@ -6,6 +6,7 @@
 # as a result of this violation, including but not limited to being sued.
 # Proceed at your own risk, and may the legal forces be ever in your favor.
 option(PATCHER_ENABLE_SPLASH "Enable Free McBoot splash screen" ON)
+option(ROCKET_HDD_COVERS "Read favorite cover PNGs from ATA storage before starting OSDSYS" ON)
 if(NOT DEFINED PATCHER_HOSD)
   set(PATCHER_HOSD OFF)
 endif()
@@ -104,6 +105,20 @@ if(PATCHER_HOSD)
   set(ps2atad_target "legacy_ps2atad")
 else()
   set(IRX_FILES)
+  if(ROCKET_HDD_COVERS)
+    find_path(ROCKET_PNG_INCLUDE_DIR png.h PATHS "$ENV{PS2SDK}/ports/include" NO_DEFAULT_PATH)
+    find_library(ROCKET_PNG_LIBRARY NAMES png png16 PATHS "$ENV{PS2SDK}/ports/lib" NO_DEFAULT_PATH)
+    if(ROCKET_PNG_INCLUDE_DIR AND ROCKET_PNG_LIBRARY)
+      set(rocket_hdd_covers_enabled ON)
+      list(APPEND EE_SOURCES
+        ${PATCHER_SOURCE_DIR}/src/favorite_hdd.c
+        ${PATCHER_SOURCE_DIR}/src/favorite_png.c
+      )
+      list(APPEND IRX_FILES iomanX.irx fileXio.irx ps2dev9.irx bdm.irx bdmfs_fatfs.irx ata_bd.irx)
+    else()
+      message(WARNING "PS2SDK libpng is unavailable. ROCKET will use the cached memory-card covers.")
+    endif()
+  endif()
 endif()
 
 set(ELF_FILES launcher.elf)
@@ -134,7 +149,12 @@ foreach(irx ${IRX_FILES})
             VERBATIM
         )
   else()
-    irx_to_source("$ENV{PS2SDK}/iop/irx/${irx}" irx_source "${irx_name_clean}_irx" "._irx")
+    if(PATCHER_HOSD)
+      set(irx_section "._irx")
+    else()
+      set(irx_section "._cover_boot_irx")
+    endif()
+    irx_to_source("$ENV{PS2SDK}/iop/irx/${irx}" irx_source "${irx_name_clean}_irx" "${irx_section}")
   endif()
 
   list(APPEND IRX_SOURCES ${irx_source})
@@ -204,6 +224,9 @@ target_compile_definitions(${patcher_unc_target} PRIVATE
 )
 if(PATCHER_HOSD)
   target_compile_definitions(${patcher_unc_target} PRIVATE HOSD)
+elseif(rocket_hdd_covers_enabled)
+  target_compile_definitions(${patcher_unc_target} PRIVATE ROCKET_HDD_COVERS)
+  target_include_directories(${patcher_unc_target} PRIVATE ${ROCKET_PNG_INCLUDE_DIR})
 endif()
 if(NOT PATCHER_HOSD AND PATCHER_CNF_FILE)
   target_compile_definitions(${patcher_unc_target} PRIVATE EMBED_CNF)
@@ -233,9 +256,14 @@ set(PATCHER_LINK_LIBS
     z
     m
 )
-# Add fileXio only for HOSDMenu build
 if(PATCHER_HOSD)
   list(APPEND PATCHER_LINK_LIBS fileXio)
+elseif(rocket_hdd_covers_enabled)
+  # The normal patcher uses fileXio only while staging covers. A distinct
+  # archive name keeps the HDD-OSD variant's fileXio buffers resident.
+  set(cover_filexio "${PATCHER_BINARY_DIR}/librocket_cover_filexio.a")
+  configure_file("$ENV{PS2SDK}/ee/lib/libfileXio.a" "${cover_filexio}" COPYONLY)
+  list(APPEND PATCHER_LINK_LIBS "${cover_filexio}" "${ROCKET_PNG_LIBRARY}")
 endif()
 
 link_newlib_nano(${patcher_unc_target} ${PATCHER_LINK_LIBS})

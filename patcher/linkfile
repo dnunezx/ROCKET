@@ -18,23 +18,37 @@ ENTRY(__start);
 MEMORY {
 	bram	 : ORIGIN = 0x0a8000, LENGTH = 0x38000  /* 0x0a8000 - 0x100000: BIOS unused memory, restricted to 0xe0000 to avoid areas used by some modchips */
 	osdram	 : ORIGIN = 0x100000, LENGTH = 0x100000 /* 0x100000 - 0x200000: user memory region, temporarily used to load the launcher, embedded CNF file and IRX modules */
-	cuberam  : ORIGIN = 0x1c0000, LENGTH = 0x40000 /* Retained renderer code; below the OSDSYS image at 0x200000. */
+	cuberam  : ORIGIN = 0x1e0000, LENGTH = 0x20000 /* Retained renderer code; below the OSDSYS image at 0x200000. */
+	bootram  : ORIGIN = 0x1800000, LENGTH = 0x100000 /* Boot-only HDD cover reader, below the OSD resource area. */
 }
 
 PHDRS {
   text PT_LOAD;
   res PT_LOAD;
   cube PT_LOAD;
+  boot PT_LOAD;
 }
 
 SECTIONS {
 	/* Keep the full LUNA renderer out of the small resident kernel area.
 	 * OSDSYS already preserves this extra-data region for the launcher.
-	 * Its relocated asset cache is bounded below 0x1c0000. */
+	 * Its relocated asset cache ends before this section. */
+	__rocket_cube_code_start = ORIGIN(cuberam);
 	.cube_text : {
 		*cube_menu.c.obj(.text .text.*)
 		*cube_menu.c.obj(.rodata .rodata.* .rdata .rdata.*)
+		/* OSDR also uses zlib after loading its resource bundle. */
+		*libz.a:*(.text .text.* .rodata .rodata.* .rdata .rdata.*)
 	} >cuberam :cube
+
+	.cover_boot : {
+		*favorite_hdd.c.obj(.text .text.* .rodata .rodata.* .rdata .rdata.*)
+		*favorite_png.c.obj(.text .text.* .rodata .rodata.* .rdata .rdata.*)
+		*libpng.a:*(.text .text.* .rodata .rodata.* .rdata .rdata.*)
+		*libpng16.a:*(.text .text.* .rodata .rodata.* .rdata .rdata.*)
+		*librocket_cover_filexio.a:*(.text .text.* .rodata .rodata.* .rdata .rdata.* .bss .bss.*)
+		*(._cover_boot_irx)
+	} >bootram :boot
 
 	.text : {
 		_ftext = . ;

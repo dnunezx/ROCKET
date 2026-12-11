@@ -190,10 +190,14 @@ void patchExecuteOSDSYS(void *epc, void *gp, int argc, char *argv[]) {
 
 #ifndef HOSD
   if (settings.patcherFlags & FLAG_CUBE_MENU) {
+    extern char __rocket_cube_code_start[];
+    uintptr_t codeAddress = (uintptr_t)__rocket_cube_code_start;
     uintptr_t assetAddress = (USER_MEM_START_ADDR + size_launcher_elf + 63) & ~((uintptr_t)63);
-    if (assetAddress >= ROCKET_CUBE_CODE_START ||
-        rocketCubeMenuRelocateAssets((void *)assetAddress, ROCKET_CUBE_CODE_START - assetAddress))
+    if (assetAddress >= codeAddress ||
+        rocketCubeMenuRelocateAssets((void *)assetAddress, codeAddress - assetAddress))
       settings.patcherFlags &= ~FLAG_CUBE_MENU;
+    else
+      rocketGamesRelocateFavorites(rocketCubeMenuFavoriteEntries());
   }
 #endif
 

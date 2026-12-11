@@ -1,8 +1,15 @@
 #include "quick_play.h"
+#include "cube_menu.h"
 #include <string.h>
 #define NEWLIB_PORT_AWARE
 #include <fileio.h>
+
 static RocketQuickPlay record;
+static char lunaExecutable[] = "mc0:/APP_LUNA/luna.elf";
+static int lunaInstalled;
+static RocketRingFavorite *favorites;
+static int favoriteCount;
+
 /* The 200-row cover is reduced to about 93/107 framebuffer rows by the
  * native interlaced menu. Bilinear sampling alone cannot remove fine
  * horizontal detail before that reduction. Apply a vertical [1 4 6 4 1]/16
@@ -33,7 +40,7 @@ static int readAll(int fd,void *data,int size) {
   while(size) {int n=fioRead(fd,p,size);if(n<=0)return -1;p+=n;size-=n;}
   return 0;
 }
-int rocketQuickPlayStage(const char *path,void *pixels,uint32_t capacity) {
+static int rocketQuickPlayStage(const char *path,void *pixels,uint32_t capacity) {
   RocketQuickPlay candidate;int result=-1;
   memset(&record,0,sizeof(record));
   if(!pixels||capacity<ROCKET_QUICK_PLAY_PIXELS)return -1;
@@ -51,3 +58,104 @@ const RocketQuickPlay *rocketQuickPlayRecord(void) {return &record;}
 int rocketQuickPlayCanLaunch(void) {
   return (record.flags&(ROCKET_QUICK_PLAY_GAME|ROCKET_QUICK_PLAY_SAMPLE_RECORD))==ROCKET_QUICK_PLAY_GAME;
 }
+
+static int executableAvailable(const char *path) {
+  int fd = fioOpen(path, FIO_O_RDONLY);
+  if (fd < 0)
+    return 0;
+  fioClose(fd);
+  return 1;
+}
+
+static int readFavorites(const char *path) {
+  int fd = fioOpen(path, FIO_O_RDONLY);
+  if (fd < 0)
+    return -1;
+
+  RocketFavoritesHeader header;
+  int result = -1;
+  if (readAll(fd, &header, sizeof(header)) || !rocketFavoritesHeaderValid(&header))
+    goto done;
+
+  uint32_t entriesHash = 2166136261u;
+  for (unsigned i = 0; i < header.count; i++) {
+    RocketFavorite entry;
+    if (readAll(fd, &entry, sizeof(entry)) || !rocketFavoriteEntryValid(&entry, header.version))
+      goto done;
+    const uint8_t *bytes = (const uint8_t *)&entry;
+    for (unsigned j = 0; j < sizeof(entry); j++)
+      entriesHash = (entriesHash ^ bytes[j]) * 16777619u;
+    RocketRingFavorite *favorite = &favorites[i];
+    memset(favorite, 0, sizeof(*favorite));
+    memcpy(favorite->title, entry.title, sizeof(favorite->title));
+    memcpy(favorite->titleId, entry.titleId, sizeof(favorite->titleId));
+    favorite->launchHash = rocketQuickPlayHash(&entry, sizeof(entry));
+    favorite->preferredDrive = !strncmp(entry.path, "ata1:", 5);
+  }
+  if (entriesHash != header.entriesHash)
+    goto done;
+  favoriteCount = header.count;
+  result = 0;
+done:
+  fioClose(fd);
+  return result;
+}
+
+void rocketGamesStage(int mcSlot, void *quickPlayPixels, void *favoriteEntries) {
+  char quickPlayPath[] = "mc0:/APP_LUNA/QUICKPLAY.DAT";
+  char favoritePath[] = "mc0:/APP_LUNA/" ROCKET_FAVORITES_FILE;
+  char backupPath[] = "mc0:/APP_LUNA/" ROCKET_FAVORITES_BACKUP;
+  char slot = mcSlot == 1 ? '1' : '0';
+  quickPlayPath[2] = slot;
+  lunaExecutable[2] = slot;
+  favoritePath[2] = slot;
+  backupPath[2] = slot;
+
+  rocketQuickPlayStage(quickPlayPath, quickPlayPixels, ROCKET_QUICK_PLAY_PIXELS);
+  lunaInstalled = executableAvailable(lunaExecutable);
+  favoriteCount = 0;
+  favorites = favoriteEntries;
+  if (readFavorites(favoritePath))
+    readFavorites(backupPath);
+}
+
+char *rocketGamesLunaPath(void) {
+  return lunaInstalled ? lunaExecutable : NULL;
+}
+
+int rocketGamesFavoriteCount(void) {
+  return favoriteCount;
+}
+
+void rocketGamesRelocateFavorites(void *favoriteEntries) {
+  favorites = favoriteEntries;
+}
+
+const RocketRingFavorite *rocketGamesFavorite(int index) {
+  return index >= 0 && index < favoriteCount ? &favorites[index] : NULL;
+}
+
+const void *rocketGamesFavoritePixels(int index) {
+  const RocketRingFavorite *favorite = rocketGamesFavorite(index);
+  if (!favorite || favorite->coverAddress < ROCKET_RING_ART_START || (favorite->coverAddress & 63))
+    return NULL;
+  unsigned width = favorite->coverWidth, height = favorite->coverHeight;
+  if ((width != ROCKET_RING_COVER_WIDTH || height != ROCKET_RING_COVER_HEIGHT) &&
+      (width != ROCKET_RING_LEGACY_WIDTH || height != ROCKET_RING_LEGACY_HEIGHT))
+    return NULL;
+  size_t bytes = width * height * 4;
+  if (favorite->coverAddress > ROCKET_RING_ART_END - bytes)
+    return NULL;
+  const void *pixels = (const void *)(uintptr_t)favorite->coverAddress;
+  return rocketQuickPlayHash(pixels, bytes) == favorite->coverHash ? pixels : NULL;
+}
+
+#ifdef ROCKET_HDD_COVERS
+void rocketGamesSetFavoriteCover(int index, const void *pixels, unsigned width, unsigned height) {
+  RocketRingFavorite *favorite = &favorites[index];
+  favorite->coverAddress = (uintptr_t)pixels;
+  favorite->coverWidth = width;
+  favorite->coverHeight = height;
+  favorite->coverHash = rocketQuickPlayHash(pixels, width * height * 4);
+}
+#endif

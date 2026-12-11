@@ -66,9 +66,10 @@ int main(int argc, char *argv[]) {
         settings.patcherFlags &= ~FLAG_CUBE_MENU;
       else {
         settings.patcherFlags &= ~FLAG_QUICK_START_COVER;
-        char quickPlayPath[]="mc0:/APP_LUNA/QUICKPLAY.DAT";
-        quickPlayPath[2]=settings.mcSlot==1?'1':'0';
-        rocketQuickPlayStage(quickPlayPath,rocketCubeMenuCoverPixels(),ROCKET_QUICK_PLAY_PIXELS);
+        rocketGamesStage(settings.mcSlot, rocketCubeMenuCoverPixels(), rocketCubeMenuFavoriteEntries());
+#ifdef ROCKET_HDD_COVERS
+        rocketGamesStageHddCovers();
+#endif
       }
     }
     if (settings.patcherFlags & FLAG_QUICK_START_COVER) {

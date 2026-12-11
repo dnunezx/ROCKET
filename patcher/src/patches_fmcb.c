@@ -123,14 +123,23 @@ static uint8_t hidePopupOriginalState[CUSTOM_ITEMS];
 static int scanPopupOpen = 0;
 static int scanPopupSelection = 0;
 static unsigned int scanDeviceMask = ROCKET_SCAN_DEFAULT_DEVICES;
+static int gamesPageOpen;
+
+static int cubeMenuActive(void);
+
+static int canOpenGamesPage(void) {
+  return menuPadAvailable && runOriginalMenuInput && menuInfo && cubeMenuActive();
+}
 
 // OSDSYS stores the two pad-button bytes in display/input order rather than
 // libpad's native uint16_t order. For example, libpad Start 0x0008 is 0x0800 here.
 #define MENU_BUTTON_START 0x0800
 #define MENU_BUTTON_UP 0x1000
+#define MENU_BUTTON_RIGHT 0x2000
 #define MENU_BUTTON_DOWN 0x4000
+#define MENU_BUTTON_LEFT 0x8000
 #define MENU_BUTTON_CONFIRM 0x0060 // Accept either regional confirm button.
-#define MENU_BUTTON_CANCEL 0x0010  // Triangle
+#define MENU_BUTTON_TRIANGLE 0x0010
 #define MENU_BUTTON_SQUARE 0x0080
 #endif
 
@@ -334,10 +343,7 @@ static void saveAndCloseHideMenuPopup(void) {
   reloadOSDSYSAfterMenuChange();
 }
 
-static void handleHidePopupInput(uint32_t normalButtons, uint32_t repeatButtons) {
-  uint32_t pressedButtons = normalButtons & ~lastMenuButtons;
-  lastMenuButtons = normalButtons;
-
+static void handleHidePopupInput(uint32_t pressedButtons, uint32_t repeatButtons) {
   if (!hidePopupOpen) {
     if (pressedButtons & MENU_BUTTON_START)
       openHideMenuPopup();
@@ -357,7 +363,7 @@ static void handleHidePopupInput(uint32_t normalButtons, uint32_t repeatButtons)
         launchAppScanner(scanDeviceMask);
     }
 
-    if (pressedButtons & MENU_BUTTON_CANCEL)
+    if (pressedButtons & MENU_BUTTON_TRIANGLE)
       scanPopupOpen = 0;
     else if ((pressedButtons & MENU_BUTTON_START) && scanDeviceMask)
       launchAppScanner(scanDeviceMask);
@@ -380,29 +386,78 @@ static void handleHidePopupInput(uint32_t normalButtons, uint32_t repeatButtons)
     return;
   }
 
-  if (pressedButtons & MENU_BUTTON_CANCEL)
+  if (pressedButtons & MENU_BUTTON_TRIANGLE)
     cancelHideMenuPopup();
   else if (pressedButtons & MENU_BUTTON_START)
     saveAndCloseHideMenuPopup();
 }
 
-// Installed at the start of OSDSYS's main-menu input function. Suppressing the
-// original handler while the popup is open prevents navigation or confirm
-// presses from affecting the menu underneath it.
-void handleMenuInputWithHidePopup(void) {
-  if (!(settings.patcherFlags & FLAG_HIDE_MENU_ITEMS) || !menuPadAvailable || !runOriginalMenuInput) {
-    if (runOriginalMenuInput)
-      runOriginalMenuInput();
+static void handleGamesPageInput(uint32_t pressedButtons) {
+  if (pressedButtons & MENU_BUTTON_SQUARE) {
+    gamesPageOpen = 0;
     return;
   }
 
+  int direction = 0;
+  if (pressedButtons & (MENU_BUTTON_LEFT | MENU_BUTTON_UP))
+    direction = -1;
+  else if (pressedButtons & (MENU_BUTTON_RIGHT | MENU_BUTTON_DOWN))
+    direction = 1;
+  if (direction) {
+    rocketCubeMenuMoveFavorite(direction);
+    return;
+  }
+
+  char *path = rocketGamesLunaPath();
+  if (!path)
+    return;
+  if (pressedButtons & MENU_BUTTON_TRIANGLE) {
+    launchItem(path);
+    return;
+  }
+  if ((pressedButtons & MENU_BUTTON_CONFIRM) && rocketCubeMenuFavoriteCanPlay()) {
+    int selected = rocketCubeMenuSelectedFavorite();
+    const RocketRingFavorite *favorite = rocketGamesFavorite(selected);
+    char argument[sizeof(ROCKET_FAVORITE_ARG) + 16];
+    snprintf(argument, sizeof(argument), ROCKET_FAVORITE_ARG "%d,%08lX", selected,
+             (unsigned long)favorite->launchHash);
+    launchItemWithArgument(path, argument);
+  }
+}
+
+// Overlays own input while open so that the native selection stays in place.
+static void handleRocketMenuInput(void) {
   uint32_t normalButtons = readMenuButtons(menuPadOffset);
   uint32_t repeatButtons = readMenuButtons(menuPadOffset + 8);
-  int popupWasOpen = hidePopupOpen;
-  handleHidePopupInput(normalButtons, repeatButtons);
+  uint32_t pressedButtons = normalButtons & ~lastMenuButtons;
+  lastMenuButtons = normalButtons;
 
-  if (!popupWasOpen && !hidePopupOpen)
-    runOriginalMenuInput();
+  if (hidePopupOpen) {
+    handleHidePopupInput(pressedButtons, repeatButtons);
+    return;
+  }
+
+  if (gamesPageOpen) {
+    if (cubeMenuActive())
+      handleGamesPageInput(pressedButtons);
+    else
+      gamesPageOpen = 0;
+    return;
+  }
+
+  if ((pressedButtons & MENU_BUTTON_SQUARE) && canOpenGamesPage()) {
+    rocketCubeMenuOpenFavorites();
+    gamesPageOpen = 1;
+    return;
+  }
+
+  if (settings.patcherFlags & FLAG_HIDE_MENU_ITEMS) {
+    handleHidePopupInput(pressedButtons, repeatButtons);
+    if (hidePopupOpen)
+      return;
+  }
+
+  runOriginalMenuInput();
 }
 #endif
 
@@ -437,28 +492,42 @@ static int fontHeight = 16;
 #ifndef HOSD
 #define HIDE_POPUP_ROWS 6
 #define MANAGEMENT_POPUP_CENTER_X 320
-// Native OSDSYS icon types (Select, Start, Circle, Triangle, Cross, Square).
+// Native OSDSYS icon types (Select, Start, Square, Triangle, Cross, Circle).
 #define OSDSYS_ICON_START 1
 #define OSDSYS_ICON_TRIANGLE 3
-#define OSDSYS_ICON_SQUARE 5
+#define OSDSYS_ICON_SQUARE 2
 #define OSDSYS_FACE_ICON_TEXT_OFFSET 28
 #define OSDSYS_POPUP_ACTION_GAP 24
 
 static int mainMenuVersionIconX = -1;
 static int mainMenuEnterTextWidth = -1;
 
-static int resolvedMainMenuActionIconX(int enterIconX) {
-  int centerX = MANAGEMENT_POPUP_CENTER_X;
-  if (mainMenuVersionIconX >= 0) {
-    const int enterTextWidth = mainMenuEnterTextWidth >= 0
-                                   ? mainMenuEnterTextWidth
-                                   : (MeasureMenuItemString ? MeasureMenuItemString("Enter") : 40);
-    const int enterPromptRight = enterIconX + OSDSYS_FACE_ICON_TEXT_OFFSET + enterTextWidth;
-    centerX = (enterPromptRight + mainMenuVersionIconX) / 2;
-  }
+static int mainMenuActionWidth(void) {
+  return OSDSYS_FACE_ICON_TEXT_OFFSET + (MeasureMenuItemString ? MeasureMenuItemString("Menu") : 40);
+}
 
-  const int textWidth = MeasureMenuItemString ? MeasureMenuItemString("Menu") : 40;
-  return centerX - (OSDSYS_FACE_ICON_TEXT_OFFSET + textWidth) / 2;
+static int mainMenuFavoritesPromptWidth(void) {
+  return OSDSYS_FACE_ICON_TEXT_OFFSET + MeasureMenuItemString("Favorites");
+}
+
+static int mainMenuPromptGap(int enterRight, int menuWidth) {
+  int gaps = menuWidth ? 3 : 2;
+  int space = mainMenuVersionIconX - enterRight - menuWidth - mainMenuFavoritesPromptWidth();
+  return space >= 6 * gaps ? space / gaps : -1;
+}
+
+static int resolvedMainMenuActionIconX(int enterIconX) {
+  int enterTextWidth = mainMenuEnterTextWidth >= 0 ? mainMenuEnterTextWidth :
+                       (MeasureMenuItemString ? MeasureMenuItemString("Enter") : 40);
+  int enterRight = enterIconX + OSDSYS_FACE_ICON_TEXT_OFFSET + enterTextWidth;
+  int menuWidth = mainMenuActionWidth();
+  if (canOpenGamesPage()) {
+    int gap = mainMenuPromptGap(enterRight, menuWidth);
+    if (gap >= 0)
+      return enterRight + gap;
+  }
+  int centerX = mainMenuVersionIconX >= 0 ? (enterRight + mainMenuVersionIconX) / 2 : MANAGEMENT_POPUP_CENTER_X;
+  return centerX - menuWidth / 2;
 }
 
 static void drawPopupIconLabel(int icon, int centerX, int Y, uint32_t *color, int alpha, const char *label,
@@ -589,7 +658,6 @@ static void drawHideMenuPopup(int alpha) {
 
 #ifndef HOSD
 static int cubeConfirmIcon = 4;
-static int cubeVersionIcon = 3;
 
 static int cubeNativeFontReady(void) {
   return DrawMenuItemStringPtr && DrawIcon && MeasureMenuItemString;
@@ -628,19 +696,23 @@ static const char *cubeMenuLabel(int row) {
 static int drawCubeMenuItem(int num, int selected, int alpha) {
   (void)selected;
   if (!cubeMenuActive() || !menuInfo) return 0;
-  int count = 2+visibleMenuItemCount, current = menuInfo->currentEntry;
+  int count = 2 + visibleMenuItemCount, current = menuInfo->currentEntry;
   if (current < 0 || current >= count) current = 0;
   if (num == 0) {
     int spacing = nativeStockLayout.initialized ? nativeStockLayout.rowSpacing : fontHeight;
-    RocketCubeNativeUI ui = {measureCubeNativeText, drawCubeNativeText, DrawIcon, spacing};
+    RocketCubeNativeUI ui = {measureCubeNativeText, drawCubeNativeText, spacing};
     rocketCubeMenuSetNativeUI(&ui);
+    if (gamesPageOpen) {
+      rocketCubeMenuSetQuickPlay(0);
+      rocketCubeMenuDraw(rocketCubeMenuSelectedFavorite(), ROCKET_FAVORITE_SLOTS, alpha, 0, NULL,
+                         ROCKET_CUBE_MENU_GAMES);
+      return 1;
+    }
     int item=current-2;
     rocketCubeMenuSetQuickPlay(item>=0 && item<visibleMenuItemCount &&
                               settings.menuItemSource[visibleMenuItemIdx[item]]==MENU_ITEM_SOURCE_MAIN &&
                               settings.menuItemIdx[visibleMenuItemIdx[item]]==settings.quickStartItem);
-    rocketCubeMenuDraw(current, count, alpha, hidePopupOpen, cubeMenuLabel,
-                        cubeConfirmIcon, cubeVersionIcon,
-                        (settings.patcherFlags & FLAG_HIDE_MENU_ITEMS) != 0);
+    rocketCubeMenuDraw(current, count, alpha, hidePopupOpen, cubeMenuLabel, ROCKET_CUBE_MENU_OSDSYS);
   }
   // The original popup retains its input and native text rendering.
   return !hidePopupOpen;
@@ -767,6 +839,36 @@ void drawMenuItemUnselected(int X, int Y, uint32_t *color, int alpha, const char
   }
 }
 
+#ifndef HOSD
+static void patchStockOrbSize(uint8_t *osd) {
+  uint8_t *draw = findPatternWithMask(osd, 0x100000, (uint8_t *)patternStockOrbDraw,
+                                     (uint8_t *)patternStockOrbDraw_mask, sizeof(patternStockOrbDraw));
+  if (!draw || ((uintptr_t)draw & 3))
+    return;
+
+  // The halo and core use the same radii in the screen and effects passes.
+  static const uint16_t stockRadius[] = {0x41f0, 0x4090, 0x41f0, 0x4090}; // 30, 4.5
+  static const uint16_t largerRadius[] = {0x4216, 0x40b4, 0x4216, 0x40b4}; // 37.5, 5.625
+  uint32_t sites[4];
+  uint8_t *end = osd + 0x100000;
+  if (end - draw > 0xf00)
+    end = draw + 0xf00;
+
+  for (int i = 0; i < 4; i++) {
+    if ((size_t)(end - draw) <= sizeof(patternStockOrbRadius))
+      return;
+    draw = findPatternWithMask(draw, end - draw, (uint8_t *)patternStockOrbRadius,
+                               (uint8_t *)patternStockOrbRadius_mask, sizeof(patternStockOrbRadius));
+    if (!draw || ((uintptr_t)draw & 3) || (uint16_t)_lw((uint32_t)draw) != stockRadius[i])
+      return;
+    sites[i] = (uint32_t)draw;
+    draw += sizeof(patternStockOrbRadius);
+  }
+  for (int i = 0; i < 4; i++)
+    _sw(0x3c010000 | largerRadius[i], sites[i]);
+}
+#endif
+
 // Patches menu drawing functions
 // You can change menu items' color and position for selected and unselected
 // items separately in
@@ -831,6 +933,8 @@ void patchMenuDraw(uint8_t *osd) {
   _sw(0x01231021, pSelItem + 4);   // by loading it into t1 (multiplied by 8):
   _sw(0x001048c0, pUnselItem);     // sll   t1, s0, 3
   _sw(0x01231021, pUnselItem + 4); // addu  v0, t1, v1
+  if (settings.patcherFlags & FLAG_CUBE_MENU)
+    patchStockOrbSize(osd);
 #else
   // HDD-OSD uses four values per menu entry
   // Adjust this behavior to match OSDSYS (two values per entry)
@@ -853,6 +957,44 @@ static int useNativePromptCoordinate(LayoutOverrideFlags overrideFlag) {
   return adaptiveStockLayoutEnabled() && !(settings.layoutOverrideFlags & overrideFlag);
 }
 
+#ifndef HOSD
+static void drawFooterPrompt(int x, int y, int icon, const char *label, uint32_t *color, int alpha) {
+  DrawIcon(icon, x, y, alpha);
+  DrawNonSelectableItem(x + OSDSYS_FACE_ICON_TEXT_OFFSET, y, color, alpha, label);
+}
+
+static void drawMainMenuFavoritesPrompt(int enterX, int y, uint32_t *color, int alpha) {
+  int enterRight = enterX + OSDSYS_FACE_ICON_TEXT_OFFSET + mainMenuEnterTextWidth;
+  int menuWidth = (settings.patcherFlags & FLAG_HIDE_MENU_ITEMS) ? mainMenuActionWidth() : 0;
+  int gap = mainMenuPromptGap(enterRight, menuWidth);
+  int width = mainMenuFavoritesPromptWidth();
+  int x;
+  if (gap >= 0) {
+    x = enterRight + gap + (menuWidth ? menuWidth + gap : 0);
+  } else if (enterX - width - 18 >= 32) {
+    x = enterX - width - 18;
+  } else {
+    // A custom footer layout may leave too little room on this line.
+    int spacing = resolvedMenuSpacing();
+    x = 608 - width;
+    y = y >= spacing ? y - spacing : y + spacing;
+  }
+  drawFooterPrompt(x, y, OSDSYS_ICON_SQUARE, "Favorites", color, alpha);
+}
+
+static void drawFavoritesButtonPanel(int y, uint32_t *color, int alpha) {
+  if (rocketGamesLunaPath()) {
+    if (rocketCubeMenuFavoriteCanPlay())
+      drawFooterPrompt(92, y, cubeConfirmIcon, "Play", color, alpha);
+    drawFooterPrompt(270, y, OSDSYS_ICON_TRIANGLE, "Open LUNA", color, alpha);
+  } else {
+    const char *label = "LUNA unavailable";
+    DrawNonSelectableItem(320 - MeasureMenuItemString(label) / 2, y, color, alpha, label);
+  }
+  drawFooterPrompt(480, y, OSDSYS_ICON_SQUARE, "Back", color, alpha);
+}
+#endif
+
 // getButtonsPanelType() is called prior to functions above and determine panel type :
 // 	- Main menu type : 1
 // 	- Sys conf screen type : 8
@@ -868,7 +1010,6 @@ void getButtonsPanelType(int type) {
 void drawNonselectableEntryLeft(int X, int Y, uint32_t *color, int alpha, const char *string) {
   if (ButtonsPanel_Type == MAINMENU_PANEL) {
 #ifndef HOSD
-    if (cubeMenuActive()) return;
     if (hidePopupOpen)
       return;
 #endif
@@ -886,13 +1027,22 @@ void drawNonselectableEntryLeft(int X, int Y, uint32_t *color, int alpha, const 
       enterY = settings.enterY = Y;
 
 #ifndef HOSD
+    if (gamesPageOpen) {
+      drawFavoritesButtonPanel(enterY, color, alpha);
+      return;
+    }
+    const int gamesAvailable = canOpenGamesPage();
+    if (menuInfo && quickStartEntryIsSelected(menuInfo->currentEntry * 8) && cubeMenuActive())
+      string = rocketQuickPlayCanLaunch() ? "Play" : "Open LUNA";
     DrawNonSelectableItem(enterX + 28, enterY, color, alpha, string);
+    if (MeasureMenuItemString)
+      mainMenuEnterTextWidth = MeasureMenuItemString(string);
     if (settings.patcherFlags & FLAG_HIDE_MENU_ITEMS) {
-      if (MeasureMenuItemString)
-        mainMenuEnterTextWidth = MeasureMenuItemString(string);
       const int menuIconX = resolvedMainMenuActionIconX(enterX);
       DrawNonSelectableItem(menuIconX + OSDSYS_FACE_ICON_TEXT_OFFSET, enterY, color, alpha, "Menu");
     }
+    if (gamesAvailable)
+      drawMainMenuFavoritesPrompt(enterX, enterY, color, alpha);
 #else
     // Adding 1 to Y offset to align text with the icon
     DrawNonSelectableItem(enterX + 28, enterY + 1, color, alpha, string);
@@ -905,8 +1055,7 @@ void drawNonselectableEntryLeft(int X, int Y, uint32_t *color, int alpha, const 
 void drawNonselectableEntryRight(int X, int Y, uint32_t *color, int alpha, const char *string) {
   if (ButtonsPanel_Type == MAINMENU_PANEL) {
 #ifndef HOSD
-    if (cubeMenuActive()) return;
-    if (hidePopupOpen)
+    if (gamesPageOpen || hidePopupOpen)
       return;
 #endif
 
@@ -937,11 +1086,8 @@ void drawNonselectableEntryRight(int X, int Y, uint32_t *color, int alpha, const
 void drawIconLeft(int type, int X, int Y, int alpha) {
   if (ButtonsPanel_Type == MAINMENU_PANEL) {
 #ifndef HOSD
-    if (cubeMenuActive()) {
-      cubeConfirmIcon = type;
-      return;
-    }
-    if (hidePopupOpen)
+    cubeConfirmIcon = type;
+    if (gamesPageOpen || hidePopupOpen)
       return;
 #endif
 
@@ -970,11 +1116,7 @@ void drawIconLeft(int type, int X, int Y, int alpha) {
 void drawIconRight(int type, int X, int Y, int alpha) {
   if (ButtonsPanel_Type == MAINMENU_PANEL) {
 #ifndef HOSD
-    if (cubeMenuActive()) {
-      cubeVersionIcon = type;
-      return;
-    }
-    if (hidePopupOpen)
+    if (gamesPageOpen || hidePopupOpen)
       return;
 #endif
 
@@ -1179,7 +1321,7 @@ static uint32_t menuLoopPatch_2[9] = {
 };
 
 #ifndef HOSD
-static void installHidePopupInputHook(uint32_t *menuLoop) {
+static void installRocketMenuInputHook(uint32_t *menuLoop) {
   uint32_t *inputStart = NULL;
 
   // The menu-loop pattern is inside the input function. Locate the nearest
@@ -1204,8 +1346,7 @@ static void installHidePopupInputHook(uint32_t *menuLoop) {
     return;
 
   // Preserve four branch-free prologue instructions, then jump back into the
-  // original input function. The wrapper either runs this trampoline or
-  // consumes input while the popup is active.
+  // original input function. The wrapper consumes input for ROCKET overlays.
   for (int i = 0; i < 4; i++) {
     uint32_t opcode = inputStart[i] >> 26;
     if (opcode == 1 || (opcode >= 2 && opcode <= 7))
@@ -1216,7 +1357,7 @@ static void installHidePopupInputHook(uint32_t *menuLoop) {
   menuInputTrampoline[5] = 0x00000000;
   runOriginalMenuInput = (void (*)(void))menuInputTrampoline;
 
-  inputStart[0] = 0x08000000 | (((uint32_t)handleMenuInputWithHidePopup >> 2) & 0x03ffffff);
+  inputStart[0] = 0x08000000 | (((uint32_t)handleRocketMenuInput >> 2) & 0x03ffffff);
   inputStart[1] = 0x00000000;
 }
 #endif
@@ -1228,6 +1369,9 @@ void patchMenuInfiniteScrolling(uint8_t *osd, int isProtokernel) {
   uint32_t *addr, *src, *dst;
 
 #ifndef HOSD
+  gamesPageOpen = 0;
+  menuPadAvailable = 0;
+  runOriginalMenuInput = NULL;
   if (isProtokernel)
     ptr = findPatternWithMask(osd + PROTOKERNEL_MENU_OFFSET, 0x100000, (uint8_t *)patternMenuLoop_Proto, (uint8_t *)patternMenuLoop_mask,
                               sizeof(patternMenuLoop_Proto));
@@ -1241,15 +1385,16 @@ void patchMenuInfiniteScrolling(uint8_t *osd, int isProtokernel) {
   addr = (uint32_t *)ptr;
 
 #ifndef HOSD
-  // The instruction immediately before the loop loads OSDSYS's edge-triggered
-  // pad state into v1 from a gp-relative address. Record its offset so the
-  // selected-item draw hook can observe Start without replacing the input loop.
+  // The instruction before the loop loads OSDSYS's pad state from a gp-relative
+  // address. Use it for the management popup and Games page.
   uint32_t padLoad = addr[-1];
-  if ((settings.patcherFlags & FLAG_HIDE_MENU_ITEMS) && (padLoad & 0xffff0000) == 0x8f830000) { // lw v1, offset(gp)
+  int wantsMenuInput = (settings.patcherFlags & FLAG_HIDE_MENU_ITEMS) ||
+                       (!isProtokernel && (settings.patcherFlags & FLAG_CUBE_MENU));
+  if (wantsMenuInput && (padLoad & 0xffff0000) == 0x8f830000) { // lw v1, offset(gp)
     menuPadOffset = (int16_t)(padLoad & 0xffff);
     menuPadAvailable = 1;
     lastMenuButtons = 0;
-    installHidePopupInputHook(addr);
+    installRocketMenuInputHook(addr);
   }
 #endif
 
