@@ -168,8 +168,8 @@ static void rebuildOSDMenu(void) {
         settings.menuItemSource[i] == MENU_ITEM_SOURCE_MAIN) {
       // Apply the new label to existing CNFs while preserving the item ID.
       char *label = name[0] == '$' && name[1] == '!' ? name + 2 : name;
-      if (!strcmp(label, "Quick Play"))
-        strcpy(label, "Replay");
+      if (!strcmp(label, "Quick Play") || !strcmp(label, "Replay"))
+        strcpy(label, "RePlay");
     }
 
     if (menuItemShouldBeHidden(i))
