@@ -2,6 +2,7 @@
 #define ROCKET_QUICK_PLAY_FORMAT_H
 #include <stdint.h>
 #include <stddef.h>
+#define ROCKET_REPLAY_ARG "-rocket-replay"
 #define ROCKET_QUICK_PLAY_MAGIC 0x4c505152u /* RQPL */
 #define ROCKET_QUICK_PLAY_WIDTH 140
 #define ROCKET_QUICK_PLAY_HEIGHT 200

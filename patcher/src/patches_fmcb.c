@@ -203,12 +203,23 @@ int handleMenuEntry(int selected) {
   if (settingsIdx < 0)
     return 0;
 
-  if (settings.menuItemName[settingsIdx][0] == '$' && settings.menuItemName[settingsIdx][1] == '!')
+  const char *name = settings.menuItemName[settingsIdx];
+  if (name[0] == '$' && name[1] == '!')
     return 0;
 
-  // Build the item string for the launcher
   int idx = settings.menuItemIdx[settingsIdx];
 
+#if !defined(HOSD) && !defined(ROCKET_NEXUS_HDD)
+  if (settings.menuItemSource[settingsIdx] == MENU_ITEM_SOURCE_MAIN &&
+      idx == settings.quickStartItem && !strcmp(name, "RePlay")) {
+    char path[] = ROCKET_LUNA_ELF;
+    path[2] = settings.mcSlot == 1 ? '1' : '0';
+    launchItemWithArgument(path, ROCKET_REPLAY_ARG);
+    return 0;
+  }
+#endif
+
+  // Build the item string for the launcher
   char item[48] = {0};
 #ifndef HOSD
   if (settings.menuItemSource[settingsIdx] == MENU_ITEM_SOURCE_DISCOVERED) {

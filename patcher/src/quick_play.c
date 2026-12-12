@@ -8,7 +8,7 @@
 #include <fileio.h>
 
 static RocketQuickPlay record;
-static char lunaExecutable[] = "mc0:/APP_LUNA/luna.elf";
+static char lunaExecutable[] = ROCKET_LUNA_ELF;
 static int lunaInstalled;
 static RocketRingFavorite *favorites;
 static int favoriteCount;

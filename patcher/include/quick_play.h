@@ -2,6 +2,8 @@
 #define ROCKET_QUICK_PLAY_H
 #include "rocket_favorites.h"
 
+#define ROCKET_LUNA_ELF "mc0:/APP_LUNA/luna.elf"
+
 typedef struct {
   char title[96];
   char titleId[16];
