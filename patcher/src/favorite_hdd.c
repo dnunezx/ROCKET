@@ -2,6 +2,9 @@
 #include "favorite_png.h"
 #include "init.h"
 #include "quick_play.h"
+#ifdef ROCKET_NEXUS_HDD
+#include "nexus_rocket_favorites.h"
+#endif
 #define NEWLIB_PORT_AWARE
 #include <fileio.h>
 #include <fileXio_rpc.h>
@@ -196,13 +199,36 @@ static int readStockCover(unsigned cacheDrives, unsigned pngDrives, const Rocket
   return -1;
 }
 
+#ifdef ROCKET_NEXUS_HDD
+static int readNexusFavorites(const char *path, int staged) {
+  int fd = fileXioOpen(path, FIO_O_RDONLY, 0);
+  if (fd < 0)
+    return -1;
+  int size = fileXioLseek(fd, 0, FIO_SEEK_END);
+  char *text = (char *)COVER_SCRATCH_ADDR;
+  int valid = size >= 0 && size <= NEXUS_ROCKET_FAVORITES_BYTES &&
+      fileXioLseek(fd, 0, FIO_SEEK_SET) == 0 && !readExact(fd, (uint8_t *)text, size);
+  if (fileXioClose(fd) < 0 || !valid)
+    return -1;
+  return rocketGamesLoadNexus(text, size, staged);
+}
+#endif
+
 void rocketGamesStageHddCovers(void) {
   int count = rocketGamesFavoriteCount();
+#ifndef ROCKET_NEXUS_HDD
   if (!count)
     return;
+#endif
 
   if (!startCoverHdd()) {
     unsigned drives = findArtDrives();
+#ifdef ROCKET_NEXUS_HDD
+    drives &= 1u;
+    if (drives && readNexusFavorites("ata0:/LUNA/favorites.txt.tmp", 1) < 0)
+      readNexusFavorites("ata0:/LUNA/favorites.txt", 0);
+    count = rocketGamesFavoriteCount();
+#endif
     unsigned cacheDrives = drivesWithDirectory(drives, "ROCKET/CACHE");
     unsigned pngDrives = drivesWithDirectory(drives, "ART");
     uintptr_t nextCover = ROCKET_RING_ART_START;

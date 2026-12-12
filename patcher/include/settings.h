@@ -32,6 +32,7 @@ typedef enum {
   FLAG_ADAPTIVE_STOCK_LAYOUT = (1 << 12), // Resolve native menu geometry from the running ROM
   FLAG_QUICK_START_COVER = (1 << 13), // Draw the cached cover for the configured Quick Start entry
   FLAG_CUBE_MENU = (1 << 14), // Left-aligned main menu with LUNA-derived animated cubes
+  FLAG_LUNA_STARS = (1 << 15), // Animated star wallpaper for the cube menu and Favorites
 } PatcherFlags;
 
 typedef enum {

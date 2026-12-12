@@ -18,8 +18,10 @@ int rocketCubeMenuRelocateAssets(void *destination, uint32_t capacity);
 #define ROCKET_RING_LEGACY_HEIGHT 121
 #define ROCKET_RING_LEGACY_BYTES (ROCKET_RING_LEGACY_WIDTH * ROCKET_RING_LEGACY_HEIGHT * 4)
 #define ROCKET_RING_LEGACY_STRIDE ((ROCKET_RING_LEGACY_BYTES + 63) & ~63)
-#define ROCKET_CUBE_ASSET_BYTES (ROCKET_CUBE_BASE_ASSET_BYTES + ROCKET_QUICK_PLAY_PIXELS + \
-                               ROCKET_FAVORITES_MAX * sizeof(RocketRingFavorite))
+#define ROCKET_STAR_ATLAS_BYTES (64 * 32 * 4)
+#define ROCKET_STAR_ATLAS_OFFSET ((ROCKET_CUBE_BASE_ASSET_BYTES + ROCKET_QUICK_PLAY_PIXELS + \
+                                  ROCKET_FAVORITES_MAX * sizeof(RocketRingFavorite) + 63) & ~63)
+#define ROCKET_CUBE_ASSET_BYTES (ROCKET_STAR_ATLAS_OFFSET + ROCKET_STAR_ATLAS_BYTES)
 /* Boot-staged cover pixels. The retained catalog verifies a cover before drawing it. */
 #define ROCKET_RING_ART_START 0x800000
 #define ROCKET_RING_ART_END 0x1000000
@@ -32,6 +34,8 @@ int rocketCubeMenuRelocateAssets(void *destination, uint32_t capacity);
 #define ROCKET_CUBE_WORK_VRAM 0x310000
 #define ROCKET_CUBE_MATERIAL_VRAM (ROCKET_CUBE_WORK_VRAM + 2 * ROCKET_CUBE_WORK_BYTES)
 #define ROCKET_CUBE_COVER_VRAM (ROCKET_CUBE_MATERIAL_VRAM + ROCKET_CUBE_BASE_ASSET_BYTES)
+#define ROCKET_STAR_ATLAS_VRAM (0x400000 - ROCKET_STAR_ATLAS_BYTES)
+#define ROCKET_QUICK_PLAY_TBW ((ROCKET_QUICK_PLAY_WIDTH + 63) / 64)
 #define ROCKET_RING_COVER_TBW ((ROCKET_RING_COVER_WIDTH + 63) / 64)
 /* CT32 uses 64 x 32 texel pages. Each Favorites work surface leaves room
  * for two covers. The final two use Quick Play's area on the Favorites page. */
@@ -41,16 +45,18 @@ int rocketCubeMenuRelocateAssets(void *destination, uint32_t capacity);
 #define ROCKET_RING_COVERS_PER_WORK_SURFACE 2
 #define ROCKET_RING_COVER_VRAM_BYTES (ROCKET_RING_COVER_TBW * ((ROCKET_RING_COVER_HEIGHT + 31) / 32) * 8192)
 _Static_assert(ROCKET_CUBE_WORK_BYTES % 8192 == 0, "GS work pages must be aligned");
-_Static_assert(ROCKET_CUBE_COVER_VRAM + ((3 * 64 * ROCKET_QUICK_PLAY_HEIGHT * 4 + 8191) & ~8191) <= 0x400000,
-               "Cube scratch surfaces and cover must fit in GS memory");
+_Static_assert(ROCKET_CUBE_COVER_VRAM + ROCKET_QUICK_PLAY_TBW * ((ROCKET_QUICK_PLAY_HEIGHT + 31) / 32) * 8192 <=
+                   ROCKET_STAR_ATLAS_VRAM,
+               "Quick Play cover pages must not overlap the star atlas");
 _Static_assert(ROCKET_RING_CUBE_WORK_WIDTH % 64 == 0 && ROCKET_RING_CUBE_WORK_HEIGHT % 32 == 0,
                "Favorites work surfaces must end on whole GS pages");
 _Static_assert(ROCKET_RING_CUBE_WORK_BYTES +
                ROCKET_RING_COVERS_PER_WORK_SURFACE * ROCKET_RING_COVER_VRAM_BYTES <= ROCKET_CUBE_WORK_BYTES,
                "Ring art must fit after each Favorites work surface");
 _Static_assert(ROCKET_CUBE_COVER_VRAM +
-               (ROCKET_FAVORITE_SLOTS - 2 * ROCKET_RING_COVERS_PER_WORK_SURFACE) * ROCKET_RING_COVER_VRAM_BYTES <= 0x400000,
-               "Remaining ring art must fit in the Quick Play area");
+               (ROCKET_FAVORITE_SLOTS - 2 * ROCKET_RING_COVERS_PER_WORK_SURFACE) * ROCKET_RING_COVER_VRAM_BYTES <=
+                   ROCKET_STAR_ATLAS_VRAM,
+               "Favorites cover pages must not overlap the star atlas");
 _Static_assert(ROCKET_RING_COVER_BYTES % 16 == 0 && ROCKET_QUICK_PLAY_PIXELS % 64 == 0,
                "Cover transfer sizes and DMA addresses must be aligned");
 int rocketCubeMenuReady(void);
@@ -76,9 +82,11 @@ typedef const char *(*RocketCubeLabel)(int row);
 typedef enum {
   ROCKET_CUBE_MENU_OSDSYS,
   ROCKET_CUBE_MENU_GAMES,
+  ROCKET_CUBE_MENU_GAMES_EXIT,
 } RocketCubeMenuPage;
 
-void rocketCubeMenuDraw(int selected, int count, int alpha, int popup,
-                         RocketCubeLabel label, RocketCubeMenuPage page);
+/* Returns zero if no page was drawn, including when the Favorites exit ends. */
+int rocketCubeMenuDraw(int selected, int count, int alpha, int popup,
+                        RocketCubeLabel label, RocketCubeMenuPage page, int lunaStars);
 
 #endif

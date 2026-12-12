@@ -153,6 +153,7 @@ static void rocketFree(GSGLOBAL *g,GSTEXTURE *t) { (void)g;(void)t; }
 
 #include "luna_cube_motion.inc"
 static CubeMenu menu;
+static float starReflection[CUBE_COUNT];
 static int initialized;
 enum { MAIN_MENU_MOVE_MS = 150 };
 static struct {
@@ -161,6 +162,7 @@ static struct {
 } mainScroll;
 #include "luna_cube_glass.inc"
 #include "luna_disc_wave.inc"
+#include "luna_stars.inc"
 
 int uiBorrowBackgroundWorkPages(GSTEXTURE *pages) {
   for(int i=0;i<2;i++) {
@@ -243,20 +245,24 @@ static void textDraw(int x,int y,int right,const char *text,u64 color) {
 }
 
 static void drawQuickPlayCase(float opacity) {
-  const RocketQuickPlay *record=rocketQuickPlayRecord();
-  if(!(record->flags&ROCKET_QUICK_PLAY_COVER))return;
-  rocketAlpha(gsGlobal,GS_SETREG_ALPHA(0,1,0,1,0),0);
+  const float left = 424, centerY = 224;
+  const float right = left + ROCKET_QUICK_PLAY_WIDTH;
+  const float halfHeight = ROCKET_QUICK_PLAY_HEIGHT * .5f;
   /* Align to complete scanline pairs: one row in a field-height buffer,
    * two rows in a full-height buffer. Draw only the artwork, softening its
    * top/bottom edges without adding an outline or surrounding shadow. */
-  float x=468,w=140,y=2*floorf(cubeSY(105)/2+.5f);
-  float bottom=2*floorf(cubeSY(305)/2+.5f),h=bottom-y;
-  u64 color=GS_SETREG_RGBA(128,128,128,(int)(128*opacity));
-  u64 edge=GS_SETREG_RGBA(128,128,128,(int)(64*opacity));
-  float v=200*2/h;
-  rocketSpriteTexture(gsGlobal,&coverTexture,x,y,0,0,x+w,y+2,140,v,6,edge);
-  rocketSpriteTexture(gsGlobal,&coverTexture,x,y+2,0,v,x+w,bottom-2,140,200-v,6,color);
-  rocketSpriteTexture(gsGlobal,&coverTexture,x,bottom-2,0,200-v,x+w,bottom,140,200,6,edge);
+  float top = 2 * roundf(cubeSY(centerY - halfHeight) * .5f);
+  float bottom = 2 * roundf(cubeSY(centerY + halfHeight) * .5f);
+  float v = ROCKET_QUICK_PLAY_HEIGHT * 2 / (bottom - top);
+  u64 color = GS_SETREG_RGBA(128,128,128,(int)(128 * opacity));
+  u64 edge = GS_SETREG_RGBA(128,128,128,(int)(64 * opacity));
+  rocketAlpha(gsGlobal, GS_SETREG_ALPHA(0,1,0,1,0), 0);
+  rocketSpriteTexture(gsGlobal, &coverTexture, left, top, 0, 0,
+                      right, top + 2, ROCKET_QUICK_PLAY_WIDTH, v, 6, edge);
+  rocketSpriteTexture(gsGlobal, &coverTexture, left, top + 2, 0, v,
+                      right, bottom - 2, ROCKET_QUICK_PLAY_WIDTH, ROCKET_QUICK_PLAY_HEIGHT - v, 6, color);
+  rocketSpriteTexture(gsGlobal, &coverTexture, left, bottom - 2, 0, ROCKET_QUICK_PLAY_HEIGHT - v,
+                      right, bottom, ROCKET_QUICK_PLAY_WIDTH, ROCKET_QUICK_PLAY_HEIGHT, 6, edge);
 }
 
 #include "favorite_ring_motion.inc"
@@ -272,7 +278,7 @@ void rocketCubeMenuOpenFavorites(void) {
 }
 
 void rocketCubeMenuMoveFavorite(int direction) {
-  if (favoriteRing.entryAge >= 1000)
+  if (favoriteRing.entry.age >= 1000)
     favoriteRingMove(&favoriteRing, direction);
 }
 
@@ -393,7 +399,7 @@ static void drawFavoriteRingBracket(float x, float centerY, int side, float fade
 }
 
 static void drawFavoritesRing(float fade) {
-  float opacity = fade * favoriteRingUnit(favoriteRing.entryAge / 1000);
+  float opacity = fade * favoriteRingUnit(favoriteRing.entry.age / 1000);
   drawFavoriteRingTrack(opacity);
   drawFavoriteRingCovers(opacity);
 
@@ -454,9 +460,16 @@ static float mainRowVisibility(float slot, int visible) {
   return cubeClamp(fminf(slot + 1, visible - slot));
 }
 
-void rocketCubeMenuDraw(int selected,int count,int alpha,int popup,RocketCubeLabel label,
-                         RocketCubeMenuPage page) {
-  if(!rocketCubeMenuReady() || !nativeUI.drawText)return;
+int rocketCubeMenuDraw(int selected,int count,int alpha,int popup,RocketCubeLabel label,
+                         RocketCubeMenuPage page,int lunaStars) {
+  if(!rocketCubeMenuReady() || !nativeUI.drawText)return 0;
+  if (page == ROCKET_CUBE_MENU_GAMES_EXIT) {
+    if (!favoriteRingStepExit(&favoriteRing))
+      return 0;
+    page = ROCKET_CUBE_MENU_GAMES;
+  } else if (page == ROCKET_CUBE_MENU_GAMES) {
+    favoriteRingStep(&favoriteRing);
+  }
   nativeJobCount=0;
   memset(&nativeGs,0,sizeof(nativeGs));memset(&nativeTest,0,sizeof(nativeTest));memset(&nativeClamp,0,sizeof(nativeClamp));
   nativeGs.Width=640;nativeGs.Height=rocketFramebufferHeight<=300?rocketFramebufferHeight*2:rocketFramebufferHeight;
@@ -467,8 +480,6 @@ void rocketCubeMenuDraw(int selected,int count,int alpha,int popup,RocketCubeLab
   nativeGs.PrimAlphaEnable=GS_SETTING_ON;nativeTest.ZTE=1;nativeTest.ZTST=1;
   cubeRenderTarget=-1;frameSerial++;
   int gamesPage = page == ROCKET_CUBE_MENU_GAMES;
-  if (gamesPage)
-    favoriteRingStep(&favoriteRing);
   int items = gamesPage ? ROCKET_FAVORITE_SLOTS : CUBE_COUNT;
   float fps=nativeGs.Mode==GS_MODE_PAL?50:60;
   float elapsed = 1000.0f / fps;
@@ -476,9 +487,9 @@ void rocketCubeMenuDraw(int selected,int count,int alpha,int popup,RocketCubeLab
   if(!initialized) {
     favoriteRingFrontDistance = 600 - favoriteRingFrontDepth();
     nextVram=ROCKET_CUBE_MATERIAL_VRAM;memset(residency,0,sizeof(residency));
-    coverTexture=(GSTEXTURE){0};coverTexture.Width=140;coverTexture.Height=200;
+    coverTexture=(GSTEXTURE){0};coverTexture.Width=ROCKET_QUICK_PLAY_WIDTH;coverTexture.Height=ROCKET_QUICK_PLAY_HEIGHT;
     coverTexture.PSM=GS_PSM_CT32;coverTexture.Mem=rocketCubeMenuCoverPixels();
-    coverTexture.Filter=GS_FILTER_LINEAR;coverTexture.Vram=ROCKET_CUBE_COVER_VRAM;coverTexture.TBW=3;
+    coverTexture.Filter=GS_FILTER_LINEAR;coverTexture.Vram=ROCKET_CUBE_COVER_VRAM;coverTexture.TBW=ROCKET_QUICK_PLAY_TBW;
     for (int i = 0; i < ROCKET_FAVORITE_SLOTS; i++) {
       int surface = i / ROCKET_RING_COVERS_PER_WORK_SURFACE;
       int surfaceSlot = i % ROCKET_RING_COVERS_PER_WORK_SURFACE;
@@ -509,18 +520,22 @@ void rocketCubeMenuDraw(int selected,int count,int alpha,int popup,RocketCubeLab
     past = (int)ceilf(mainScroll.offset) + visible;
     if (past > count) past = count;
   }
+  if (page != previousPage || popup)
+    memset(starReflection, 0, sizeof(starReflection));
   previousPage = page;
   const RocketQuickPlay *record=rocketQuickPlayRecord();
   unsigned coverFlags=ROCKET_QUICK_PLAY_GAME|ROCKET_QUICK_PLAY_COVER;
-  float target=quickPlaySelected&&!popup&&(record->flags&coverFlags)==coverFlags?1:0;
-  float change=elapsed/240;
-  quickPlayBlend=target?fminf(1,quickPlayBlend+change):fmaxf(0,quickPlayBlend-change);
+  int showCover = quickPlaySelected && !popup && (record->flags & coverFlags) == coverFlags;
+  float change = elapsed / 240;
+  quickPlayBlend = showCover ? fminf(1, quickPlayBlend + change) : fmaxf(0, quickPlayBlend - change);
   float card=cubeSmooth(quickPlayBlend);
   emit(GS_XYOFFSET_2,GS_SETREG_XYOFFSET(nativeGs.OffsetX,nativeGs.OffsetY));
   cubeTarget(-1);rocketAlpha(gsGlobal,GS_SETREG_ALPHA(0,1,0,1,0),0);
-  /* OSDSYS has already drawn its native animated background. Preserve it;
-   * the glass passes sample that framebuffer for their refraction. */
   float fade=cubeClamp(alpha/128.0f);
+  int starsVisible = lunaStars && fade > 0;
+  /* Layer the stars over the native orbs before the glass samples the framebuffer. */
+  if (starsVisible)
+    drawLunaStars(clockMs, fade);
   if(!popup) {
     CubeGlass cubes[CUBE_COUNT];int order[CUBE_COUNT];CubeVec camera={0,0,0};
     float scene[CUBE_COUNT][3];
@@ -551,6 +566,10 @@ void rocketCubeMenuDraw(int selected,int count,int alpha,int popup,RocketCubeLab
       }
       cubeSceneScale=scene[i][0];cubeSceneOffsetX=scene[i][1];cubeSceneOffsetY=scene[i][2];
       cubeGlassBuild(&cubes[i],path,&menu,camera,opacity);order[i]=i;
+      float light = starsVisible && cubes[i].fade > 0 ? lunaStarLightAt(&cubes[i]) : 0;
+      /* Ease the response across frames as the stars and cubes pass each other. */
+      starReflection[path] += (light - starReflection[path]) * (elapsed / 220);
+      cubes[i].starLight = starReflection[path];
     }
     for(int i=1;i<sceneCount;i++){int index=order[i],j=i;while(j>0&&cubes[order[j-1]].depth<cubes[index].depth){order[j]=order[j-1];j--;}order[j]=index;}
     int workWidth = gamesPage ? ROCKET_RING_CUBE_WORK_WIDTH : ROCKET_CUBE_WORK_WIDTH;
@@ -561,7 +580,8 @@ void rocketCubeMenuDraw(int selected,int count,int alpha,int popup,RocketCubeLab
     }
     cubeSceneScale=1;cubeSceneOffsetX=cubeSceneOffsetY=0;
     cubeRestoreGlassState();
-    if(!gamesPage && card>.001f)drawQuickPlayCase(fade*card);
+    if (!gamesPage && card > .001f)
+      drawQuickPlayCase(fade * card);
     int headerY = (int)cubeSY(20);
     u64 headerColor = GS_SETREG_RGBA(185,210,235,(int)(128*fade));
     textDraw(32,headerY,444,gamesPage?"Favorites":"ROCKET",headerColor);
@@ -585,4 +605,5 @@ void rocketCubeMenuDraw(int selected,int count,int alpha,int popup,RocketCubeLab
   flushAll();sendPacket(drawEnv,envSize);
   for(int i=0;i<nativeJobCount;i++)
     nativeUI.drawText(nativeJobs[i].x,nativeJobs[i].y,nativeJobs[i].text,nativeJobs[i].color);
+  return 1;
 }

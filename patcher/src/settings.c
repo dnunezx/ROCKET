@@ -435,6 +435,13 @@ int loadConfig(void) {
         settings.patcherFlags &= ~FLAG_CUBE_MENU;
       continue;
     }
+    if (!strcmp(name, "OSDSYS_luna_stars")) {
+      if (atoi(value))
+        settings.patcherFlags |= FLAG_LUNA_STARS;
+      else
+        settings.patcherFlags &= ~FLAG_LUNA_STARS;
+      continue;
+    }
 #endif
     if (!strcmp(name, "OSDSYS_hide_menu_entries")) {
       if (atoi(value))

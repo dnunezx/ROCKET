@@ -123,7 +123,15 @@ static uint8_t hidePopupOriginalState[CUSTOM_ITEMS];
 static int scanPopupOpen = 0;
 static int scanPopupSelection = 0;
 static unsigned int scanDeviceMask = ROCKET_SCAN_DEFAULT_DEVICES;
-static int gamesPageOpen;
+static enum {
+  GAMES_PAGE_CLOSED,
+  GAMES_PAGE_OPEN,
+  GAMES_PAGE_CLOSING,
+} gamesPage;
+#ifdef ROCKET_NEXUS_HDD
+static char nexusBootPath[] = "hdd0:__system:pfs:/p2lboot/osdboot.elf";
+static int bootConfirmReleased;
+#endif
 
 static int cubeMenuActive(void);
 
@@ -155,11 +163,20 @@ static void rebuildOSDMenu(void) {
   visibleMenuItemCount = 0;
 
   for (int i = 0; i < settings.menuItemCount; i++) {
+    char *name = settings.menuItemName[i];
+    if (settings.quickStartItem > 0 && settings.menuItemIdx[i] == settings.quickStartItem &&
+        settings.menuItemSource[i] == MENU_ITEM_SOURCE_MAIN) {
+      // Apply the new label to existing CNFs while preserving the item ID.
+      char *label = name[0] == '$' && name[1] == '!' ? name + 2 : name;
+      if (!strcmp(label, "Quick Play"))
+        strcpy(label, "Replay");
+    }
+
     if (menuItemShouldBeHidden(i))
       continue;
 
     visibleMenuItemIdx[visibleMenuItemCount] = i;
-    uint32_t itemName = menuUsesStringIndices ? OSD_MAGIC + i : (uint32_t)settings.menuItemName[i];
+    uint32_t itemName = menuUsesStringIndices ? OSD_MAGIC + i : (uint32_t)name;
     osdMenu[4 + visibleMenuItemCount * 2] = itemName;
     osdMenu[5 + visibleMenuItemCount * 2] = menuUsesStringIndices ? 0 : itemName;
     visibleMenuItemCount++;
@@ -394,7 +411,7 @@ static void handleHidePopupInput(uint32_t pressedButtons, uint32_t repeatButtons
 
 static void handleGamesPageInput(uint32_t pressedButtons) {
   if (pressedButtons & MENU_BUTTON_SQUARE) {
-    gamesPageOpen = 0;
+    gamesPage = GAMES_PAGE_CLOSING;
     return;
   }
 
@@ -408,6 +425,10 @@ static void handleGamesPageInput(uint32_t pressedButtons) {
     return;
   }
 
+#ifdef ROCKET_NEXUS_HDD
+  if (pressedButtons & MENU_BUTTON_TRIANGLE)
+    launchItem(nexusBootPath);
+#else
   char *path = rocketGamesLunaPath();
   if (!path)
     return;
@@ -423,6 +444,7 @@ static void handleGamesPageInput(uint32_t pressedButtons) {
              (unsigned long)favorite->launchHash);
     launchItemWithArgument(path, argument);
   }
+#endif
 }
 
 // Overlays own input while open so that the native selection stays in place.
@@ -431,23 +453,30 @@ static void handleRocketMenuInput(void) {
   uint32_t repeatButtons = readMenuButtons(menuPadOffset + 8);
   uint32_t pressedButtons = normalButtons & ~lastMenuButtons;
   lastMenuButtons = normalButtons;
+#ifdef ROCKET_NEXUS_HDD
+  if (!bootConfirmReleased) {
+    if (normalButtons & MENU_BUTTON_CONFIRM)
+      return;
+    bootConfirmReleased = 1;
+  }
+#endif
 
   if (hidePopupOpen) {
     handleHidePopupInput(pressedButtons, repeatButtons);
     return;
   }
 
-  if (gamesPageOpen) {
-    if (cubeMenuActive())
+  if (gamesPage != GAMES_PAGE_CLOSED) {
+    if (!cubeMenuActive())
+      gamesPage = GAMES_PAGE_CLOSED;
+    else if (gamesPage == GAMES_PAGE_OPEN)
       handleGamesPageInput(pressedButtons);
-    else
-      gamesPageOpen = 0;
     return;
   }
 
   if ((pressedButtons & MENU_BUTTON_SQUARE) && canOpenGamesPage()) {
     rocketCubeMenuOpenFavorites();
-    gamesPageOpen = 1;
+    gamesPage = GAMES_PAGE_OPEN;
     return;
   }
 
@@ -700,19 +729,22 @@ static int drawCubeMenuItem(int num, int selected, int alpha) {
   if (current < 0 || current >= count) current = 0;
   if (num == 0) {
     int spacing = nativeStockLayout.initialized ? nativeStockLayout.rowSpacing : fontHeight;
+    int lunaStars = settings.patcherFlags & FLAG_LUNA_STARS;
     RocketCubeNativeUI ui = {measureCubeNativeText, drawCubeNativeText, spacing};
     rocketCubeMenuSetNativeUI(&ui);
-    if (gamesPageOpen) {
+    if (gamesPage != GAMES_PAGE_CLOSED) {
+      RocketCubeMenuPage page = gamesPage == GAMES_PAGE_CLOSING ? ROCKET_CUBE_MENU_GAMES_EXIT : ROCKET_CUBE_MENU_GAMES;
       rocketCubeMenuSetQuickPlay(0);
-      rocketCubeMenuDraw(rocketCubeMenuSelectedFavorite(), ROCKET_FAVORITE_SLOTS, alpha, 0, NULL,
-                         ROCKET_CUBE_MENU_GAMES);
-      return 1;
+      if (rocketCubeMenuDraw(rocketCubeMenuSelectedFavorite(), ROCKET_FAVORITE_SLOTS, alpha, 0, NULL,
+                             page, lunaStars))
+        return 1;
+      gamesPage = GAMES_PAGE_CLOSED;
     }
     int item=current-2;
     rocketCubeMenuSetQuickPlay(item>=0 && item<visibleMenuItemCount &&
                               settings.menuItemSource[visibleMenuItemIdx[item]]==MENU_ITEM_SOURCE_MAIN &&
                               settings.menuItemIdx[visibleMenuItemIdx[item]]==settings.quickStartItem);
-    rocketCubeMenuDraw(current, count, alpha, hidePopupOpen, cubeMenuLabel, ROCKET_CUBE_MENU_OSDSYS);
+    rocketCubeMenuDraw(current, count, alpha, hidePopupOpen, cubeMenuLabel, ROCKET_CUBE_MENU_OSDSYS, lunaStars);
   }
   // The original popup retains its input and native text rendering.
   return !hidePopupOpen;
@@ -983,6 +1015,9 @@ static void drawMainMenuFavoritesPrompt(int enterX, int y, uint32_t *color, int 
 }
 
 static void drawFavoritesButtonPanel(int y, uint32_t *color, int alpha) {
+#ifdef ROCKET_NEXUS_HDD
+  drawFooterPrompt(270, y, OSDSYS_ICON_TRIANGLE, "Open Nexus", color, alpha);
+#else
   if (rocketGamesLunaPath()) {
     if (rocketCubeMenuFavoriteCanPlay())
       drawFooterPrompt(92, y, cubeConfirmIcon, "Play", color, alpha);
@@ -991,6 +1026,7 @@ static void drawFavoritesButtonPanel(int y, uint32_t *color, int alpha) {
     const char *label = "LUNA unavailable";
     DrawNonSelectableItem(320 - MeasureMenuItemString(label) / 2, y, color, alpha, label);
   }
+#endif
   drawFooterPrompt(480, y, OSDSYS_ICON_SQUARE, "Back", color, alpha);
 }
 #endif
@@ -1027,7 +1063,7 @@ void drawNonselectableEntryLeft(int X, int Y, uint32_t *color, int alpha, const 
       enterY = settings.enterY = Y;
 
 #ifndef HOSD
-    if (gamesPageOpen) {
+    if (gamesPage != GAMES_PAGE_CLOSED) {
       drawFavoritesButtonPanel(enterY, color, alpha);
       return;
     }
@@ -1055,7 +1091,7 @@ void drawNonselectableEntryLeft(int X, int Y, uint32_t *color, int alpha, const 
 void drawNonselectableEntryRight(int X, int Y, uint32_t *color, int alpha, const char *string) {
   if (ButtonsPanel_Type == MAINMENU_PANEL) {
 #ifndef HOSD
-    if (gamesPageOpen || hidePopupOpen)
+    if (gamesPage != GAMES_PAGE_CLOSED || hidePopupOpen)
       return;
 #endif
 
@@ -1087,7 +1123,7 @@ void drawIconLeft(int type, int X, int Y, int alpha) {
   if (ButtonsPanel_Type == MAINMENU_PANEL) {
 #ifndef HOSD
     cubeConfirmIcon = type;
-    if (gamesPageOpen || hidePopupOpen)
+    if (gamesPage != GAMES_PAGE_CLOSED || hidePopupOpen)
       return;
 #endif
 
@@ -1116,7 +1152,7 @@ void drawIconLeft(int type, int X, int Y, int alpha) {
 void drawIconRight(int type, int X, int Y, int alpha) {
   if (ButtonsPanel_Type == MAINMENU_PANEL) {
 #ifndef HOSD
-    if (gamesPageOpen || hidePopupOpen)
+    if (gamesPage != GAMES_PAGE_CLOSED || hidePopupOpen)
       return;
 #endif
 
@@ -1369,7 +1405,7 @@ void patchMenuInfiniteScrolling(uint8_t *osd, int isProtokernel) {
   uint32_t *addr, *src, *dst;
 
 #ifndef HOSD
-  gamesPageOpen = 0;
+  gamesPage = GAMES_PAGE_CLOSED;
   menuPadAvailable = 0;
   runOriginalMenuInput = NULL;
   if (isProtokernel)

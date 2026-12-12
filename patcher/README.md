@@ -92,6 +92,10 @@ DKWDRV and custom payload paths are limited to 49 characters.
    This changes the video mode, button prompts and available languages (on some consoles)
 
 #### OSDSYS custom menu options
+Set `OSDSYS_cube_menu = 1` and `OSDSYS_luna_stars = 1` to enable the animated
+LUNA Stars wallpaper over the native OSDSYS orbs in the ROCKet main menu and
+Favorites. `OSDSYS_luna_stars` defaults to `0`.
+
 5. `OSDSYS_custom_menu` — enables or disables custom menu
 6. `OSDSYS_scroll_menu` — enables or disables infinite scrolling in custom menu
 7. `OSDSYS_menu_x` — menu X center coordinate

@@ -58,15 +58,21 @@ int main(int argc, char *argv[]) {
   if (!isPSX) {
     // If not, read config file
     loadConfig();
+#ifndef ROCKET_NEXUS_HDD
     loadAppsConfig();
     loadHiddenMenuState();
+#endif
     if (settings.patcherFlags & FLAG_CUBE_MENU) {
       uintptr_t stage = (USER_MEM_END_ADDR - ROCKET_CUBE_ASSET_BYTES) & ~((uintptr_t)63);
       if (rocketCubeMenuStageAssets((void *)stage, USER_MEM_END_ADDR - stage))
         settings.patcherFlags &= ~FLAG_CUBE_MENU;
       else {
         settings.patcherFlags &= ~FLAG_QUICK_START_COVER;
+#ifdef ROCKET_NEXUS_HDD
+        rocketGamesResetNexus(rocketCubeMenuFavoriteEntries());
+#else
         rocketGamesStage(settings.mcSlot, rocketCubeMenuCoverPixels(), rocketCubeMenuFavoriteEntries());
+#endif
 #ifdef ROCKET_HDD_COVERS
         rocketGamesStageHddCovers();
 #endif

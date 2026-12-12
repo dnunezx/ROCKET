@@ -1,5 +1,8 @@
 #include "quick_play.h"
 #include "cube_menu.h"
+#ifdef ROCKET_NEXUS_HDD
+#include "nexus_rocket_favorites.h"
+#endif
 #include <string.h>
 #define NEWLIB_PORT_AWARE
 #include <fileio.h>
@@ -122,6 +125,20 @@ void rocketGamesStage(int mcSlot, void *quickPlayPixels, void *favoriteEntries) 
 char *rocketGamesLunaPath(void) {
   return lunaInstalled ? lunaExecutable : NULL;
 }
+
+#ifdef ROCKET_NEXUS_HDD
+void rocketGamesResetNexus(void *favoriteEntries) {
+  favoriteCount = 0;
+  favorites = favoriteEntries;
+}
+
+int rocketGamesLoadNexus(char *text, size_t size, int staged) {
+  int count = nexusRocketReadFavorites(text, size, staged, favorites, ROCKET_FAVORITES_MAX);
+  if (count >= 0)
+    favoriteCount = count;
+  return count;
+}
+#endif
 
 int rocketGamesFavoriteCount(void) {
   return favoriteCount;

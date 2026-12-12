@@ -14,11 +14,20 @@ typedef struct {
 } FavoriteRingCover;
 
 typedef struct {
+  float age, progress, rotation;
+} FavoriteRingEntry;
+
+enum { FAVORITE_RING_ENTRY_FRAMES = 48 };
+
+typedef struct {
   FavoriteRingCover covers[ROCKET_FAVORITE_SLOTS];
   int count, total, selected, fps, pendingSteps;
-  float entryAge, entryProgress, entryRotation, descriptionAge;
+  FavoriteRingEntry entry;
+  float descriptionAge;
   float wobble, wobbleVelocity;
   float tiltSin, tiltCos, yawSin, yawCos, rollSin, rollCos, wobbleX, wobbleY;
+  FavoriteRingEntry entryFrames[FAVORITE_RING_ENTRY_FRAMES];
+  int entryFrame;
 } FavoriteRing;
 
 #define FAVORITE_RING_PI 3.14159265358979323846f
@@ -140,7 +149,7 @@ static void favoriteRingMove(FavoriteRing *ring, int direction) {
 }
 
 static void favoriteRingSetOrientation(FavoriteRing *ring) {
-  float tilt = -1.4f + .5f * (1 - ring->entryRotation);
+  float tilt = -1.4f + .5f * (1 - ring->entry.rotation);
   ring->tiltSin = sinf(tilt);
   ring->tiltCos = cosf(tilt);
   ring->yawSin = sinf(-.3f);
@@ -149,15 +158,37 @@ static void favoriteRingSetOrientation(FavoriteRing *ring) {
   ring->rollCos = ring->yawCos;
 }
 
+static void favoriteRingStepEntrance(FavoriteRing *ring, float tick) {
+  FavoriteRingEntry *entry = &ring->entry;
+  if (entry->rotation == 1)
+    return;
+
+  // Save each rendered step so Back can rewind the easing from any frame.
+  ring->entryFrames[ring->entryFrame++] = *entry;
+  // LUNA runs its menu entrance at 25% of the authored duration.
+  for (int step = 0; step < 4; step++) {
+    entry->age += tick;
+    entry->progress = favoriteRingEase(entry->progress, entry->age, 1000, ring->fps);
+    if (entry->age > 500)
+      entry->rotation = favoriteRingEase(entry->rotation, entry->age - 500, 1000, ring->fps);
+  }
+  // End the ease once the remaining motion is subpixel.
+  if ((entry->progress >= .998f && entry->rotation >= .998f) ||
+      ring->entryFrame == FAVORITE_RING_ENTRY_FRAMES)
+    entry->progress = entry->rotation = 1;
+}
+
+static int favoriteRingStepExit(FavoriteRing *ring) {
+  if (ring->entryFrame == 0)
+    return 0;
+  ring->entry = ring->entryFrames[--ring->entryFrame];
+  favoriteRingSetOrientation(ring);
+  return ring->entryFrame != 0;
+}
+
 static void favoriteRingStep(FavoriteRing *ring) {
   float tick = 1000.0f / ring->fps;
-  // LUNA runs its menu entrance at 25% of the authored duration.
-  for (int step = 0; step < 4 && (ring->entryProgress < 1 || ring->entryRotation < 1); step++) {
-    ring->entryAge += tick;
-    ring->entryProgress = favoriteRingEase(ring->entryProgress, ring->entryAge, 1000, ring->fps);
-    if (ring->entryAge > 500)
-      ring->entryRotation = favoriteRingEase(ring->entryRotation, ring->entryAge - 500, 1000, ring->fps);
-  }
+  favoriteRingStepEntrance(ring, tick);
   ring->descriptionAge += tick;
   ring->wobbleVelocity = fminf(.02f, ring->wobbleVelocity + .001f);
   ring->wobble = fmodf(ring->wobble + ring->wobbleVelocity, FAVORITE_RING_TURN);
@@ -217,7 +248,7 @@ static FavoriteRingPoint favoriteRingTransform(const FavoriteRing *ring, Favorit
   float y = point.x * ring->rollSin + point.y * ring->rollCos;
   point = (FavoriteRingPoint){x, y * ring->tiltCos - point.z * ring->tiltSin,
                               y * ring->tiltSin + point.z * ring->tiltCos};
-  float travel = 1 - ring->entryProgress;
+  float travel = 1 - ring->entry.progress;
   return (FavoriteRingPoint){
     point.x * ring->yawCos + point.z * ring->yawSin - 100 * travel,
     point.y + 80 + 920 * travel,
@@ -237,7 +268,7 @@ static FavoriteRingPoint favoriteRingCoverPosition(const FavoriteRing *ring, int
 }
 
 static float favoriteRingFrontDepth(void) {
-  FavoriteRing resting = {.entryProgress = 1, .entryRotation = 1};
+  FavoriteRing resting = {.entry = {.progress = 1, .rotation = 1}};
   favoriteRingSetOrientation(&resting);
   return favoriteRingSlotPosition(&resting, favoriteRingSlot(0, 1)).z;
 }
@@ -259,7 +290,7 @@ static float favoriteRingRightBracket(float age) {
 }
 
 static int favoriteRingCanPlay(const FavoriteRing *ring) {
-  if (ring->entryAge < 1000 || ring->pendingSteps)
+  if (ring->entry.age < 1000 || ring->pendingSteps)
     return 0;
   for (int i = 0; i < ring->count; i++) {
     const FavoriteRingCover *cover = &ring->covers[i];

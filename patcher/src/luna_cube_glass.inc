@@ -11,6 +11,7 @@ typedef struct {
   CubeVec position;
   CubeRotation rotation;
   float left,top,width,height,depth,fade,highlight;
+  float starLight;
   unsigned visible;
   /* Only the optional PS Now adapter sets this; existing hubs remain neutral. */
   int nativeTint;
@@ -20,8 +21,8 @@ typedef struct {
 static GSTEXTURE cubeMaterial[4],cubeWork[2],cubeScreen;
 /* Clear-ice styling shared with the accepted local preview. */
 static u32 (*cubeIcePixels)[ROCKET_CUBE_MATERIAL_PIXELS];
-#define CUBE_ICE_REFRACTION_BACK .035f
-#define CUBE_ICE_REFRACTION_FRONT .060f
+#define CUBE_ICE_REFRACTION_BACK .045f
+#define CUBE_ICE_REFRACTION_FRONT .070f
 #define CUBE_ICE_REFLECTION .22f
 #define CUBE_ICE_GLOSS .24f
 static int cubeWorkReady,cubeRenderTarget=-1;
@@ -304,6 +305,84 @@ static void cubeGlassFaces(const CubeGlass *s,CubeVec camera,int pass,CubeVec of
     }
   }
 }
+
+static void cubeGlassSheen(const CubeGlass *s, CubeVec camera, CubeVec orbLight) {
+  cubeBind(&cubeMaterial[1], 1, 0);
+  cubeBlend(2);
+  for (int f = 0; f < 6; f++) {
+    if (!(s->visible & (1U << f)))
+      continue;
+    const CubeGlassFace *face = &s->face[f];
+    const CubeVec n = face->normal;
+    const float facing = cubeSmooth(.5f + .5f * (n.x * orbLight.x + n.y * orbLight.y + n.z * orbLight.z));
+    const float grazing = 1 - fabsf(n.z);
+    const int strength = (int)(16 + 20 * facing + 9 * grazing + 18 * s->starLight);
+    const int blue = (int)(96 * -orbLight.z * facing * (.72f + .28f * grazing));
+    const u64 color = cubeColor(strength * 2 / 3 + blue / 3, strength * 5 / 6 + blue * 2 / 3, strength + blue, 1);
+    CubePoint points[4];
+    float uv[4][2];
+    int clipped = 0;
+    for (int j = 0; j < 4; j++) {
+      points[j] = cubeProject(face->v[j], camera);
+      if (points[j].depth < 16)
+        clipped = 1;
+      uv[j][0] = .22f + .56f * cubeUnitMesh[f][j][6] + .18f * n.x;
+      uv[j][1] = .22f + .56f * cubeUnitMesh[f][j][7] - .18f * n.y;
+    }
+    if (!clipped)
+      cubeEmit(points, uv, 4, color, 1);
+  }
+}
+
+static void cubeGlassBevel(const CubeGlass *s, CubeVec camera, CubeVec orbLight) {
+  static const int perimeter[] = {0, 1, 3, 2};
+  const float near = .5f / ROCKET_CUBE_MATERIAL_SIZE;
+  const float far = 1 - near;
+  const float uv[4][2] = {{.5f,near}, {.5f,near}, {.5f,far}, {.5f,far}};
+  const float lightScaleX = 1 / s->width, lightScaleY = .55f / s->height;
+  const float orbScaleX = orbLight.x / s->width, orbScaleY = orbLight.y / s->height;
+  cubeBind(&cubeMaterial[3], 1, 0);
+  cubeBlend(2);
+  for (int f = 0; f < 6; f++) {
+    if (!(s->visible & (1U << f)))
+      continue;
+    const CubeGlassFace *face = &s->face[f];
+    CubePoint outer[4], inner[4];
+    float centerX = 0, centerY = 0;
+    int clipped = 0;
+    for (int i = 0; i < 4; i++) {
+      outer[i] = cubeProject(face->v[perimeter[i]], camera);
+      if (outer[i].depth < 16)
+        clipped = 1;
+      centerX += outer[i].x * .25f;
+      centerY += outer[i].y * .25f;
+      outer[i].depth = 500;
+    }
+    if (clipped)
+      continue;
+    for (int i = 0; i < 4; i++) {
+      inner[i] = (CubePoint){outer[i].x + (centerX - outer[i].x) * .11f,
+                             outer[i].y + (centerY - outer[i].y) * .11f, 500};
+    }
+
+    /* Fade the bevel on edge-on faces, where it shrinks below a scanline. */
+    float coverage = s->fade * cubeSmooth(face->front / (s->depth * .32f));
+    const CubeVec n = face->normal;
+    const float facing = cubeSmooth(.5f + .5f * (n.x * orbLight.x + n.y * orbLight.y + n.z * orbLight.z));
+    const float orbRim = .30f * -orbLight.z * facing;
+    for (int i = 0; i < 4; i++) {
+      int next = (i + 1) & 3;
+      float edgeX = (outer[i].x + outer[next].x) * .5f;
+      float edgeY = (outer[i].y + outer[next].y) * .5f;
+      float towardLight = cubeClamp(.5f + (centerX - edgeX) * lightScaleX + (centerY - edgeY) * lightScaleY);
+      float towardOrb = cubeClamp(.5f + (centerX - edgeX) * orbScaleX + (centerY - edgeY) * orbScaleY);
+      float strength = coverage * (.035f + (.28f + .10f * s->starLight) * towardLight + orbRim * towardOrb * towardOrb);
+      CubePoint band[4] = {outer[i], outer[next], inner[i], inner[next]};
+      cubeEmit(band, uv, 4, cubeColor(118,124,128,strength), 1);
+    }
+  }
+}
+
 static float cubeGlassGlowWidth(const CubeGlass *s) {
   float width=fmaxf(3,fminf(7,2100/fmaxf(16,s->depth)));
   return width*(gsGlobal->Interlace==GS_INTERLACED?1.4f:1);
@@ -455,6 +534,11 @@ static void cubeGlassHighlight(const CubeGlass *s,const CubePoint *inner,const C
 }
 static void cubeGlassDraw(const CubeGlass *s,CubeVec camera,int maxWorkWidth,int maxWorkHeight) {
   if(!cubeWorkReady||s->fade<=0||s->left>640||s->top>480||s->left+s->width<0||s->top+s->height<0)return;
+  const CubePoint center = cubeProject(s->position, camera);
+  /* The stock orb cluster acts as a broad source for both the face sheen and the bevel. */
+  const float dx = center.x - 268, dy = center.y - 240;
+  const float invDistance = 1 / sqrtf(dx * dx + dy * dy + 128 * 128);
+  const CubeVec orbLight = {dx * invDistance, dy * invDistance, -128 * invDistance};
   CubePoint outline[8],halo[8];
   int outlineCount=cubeGlassOutline(s,camera,outline,s->highlight>0?halo:NULL);
   /* Render approximately two samples per output pixel. Small/distant cubes
@@ -475,7 +559,7 @@ static void cubeGlassDraw(const CubeGlass *s,CubeVec camera,int maxWorkWidth,int
   cubeScreen.PSM=gsGlobal->PSM;cubeScreen.TBW=gsGlobal->Width/64;
   cubeScreen.Vram=gsGlobal->ScreenBuffer[gsGlobal->ActiveBuffer];
   cubeTarget(0);cubeClearWork();
-  cubeGlassFaces(s,camera,CUBE_REFRACTION_BACK,(CubeVec){0,0,0},1);
+  cubeGlassFaces(s,camera,CUBE_REFRACTION_BACK,(CubeVec){0,0,0},1.15f);
   cubeTarget(1);cubeClearWork();
   cubeGlassFaces(s,camera,CUBE_REFLECTION_BACK,(CubeVec){0,0,0},1);
   /* AddColorBuffer(graph, destination, source): destination is buffer 0. */
@@ -493,14 +577,16 @@ static void cubeGlassDraw(const CubeGlass *s,CubeVec camera,int maxWorkWidth,int
     cubeTarget(1);cubeClearWork();
     cubeBlit(&cubeScreen,s->left/640,s->top/480,(s->left+s->width)/640,(s->top+s->height)/480,1,0);
   }
-  cubeTarget(-1);cubeGlassFaces(s,camera,CUBE_REFRACTION_FRONT,(CubeVec){0,0,0},1);
+  cubeTarget(-1);cubeGlassFaces(s,camera,CUBE_REFRACTION_FRONT,(CubeVec){0,0,0},1.04f);
   if(s->fade<.99f)cubeBlit(&cubeWork[1],0,0,1,1,1-s->fade,1);
   // Refraction is complete, so reuse its work page and retain the background for the edge blend.
   cubeTarget(0);cubeClearWork();
   cubeGlassFaces(s,camera,CUBE_REFLECTION_FRONT,(CubeVec){0,0,0},1);
+  cubeGlassSheen(s, camera, orbLight);
   cubeTarget(-1);cubeBlit(&cubeWork[0],0,0,1,1,s->fade,2);
   cubeGlassFaces(s,camera,CUBE_GLOSS,(CubeVec){0,0,0},1);
-  if(outlineCount)cubeGlassAntialias(s,cubeProject(s->position,camera),outline,outlineCount);
+  cubeGlassBevel(s, camera, orbLight);
+  if(outlineCount)cubeGlassAntialias(s,center,outline,outlineCount);
   cubeGlassHighlight(s,outline,halo,outlineCount);
 }
 static void cubeRestoreGlassState(void) {

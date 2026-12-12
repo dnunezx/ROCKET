@@ -7,6 +7,7 @@
 # Proceed at your own risk, and may the legal forces be ever in your favor.
 option(PATCHER_ENABLE_SPLASH "Enable Free McBoot splash screen" ON)
 option(ROCKET_HDD_COVERS "Read favorite cover PNGs from ATA storage before starting OSDSYS" ON)
+option(ROCKET_NEXUS_HDD "Read Favorites from the Nexus internal HDD" OFF)
 if(NOT DEFINED PATCHER_HOSD)
   set(PATCHER_HOSD OFF)
 endif()
@@ -200,6 +201,14 @@ if(NOT PATCHER_HOSD AND PATCHER_CNF_FILE)
 endif()
 
 add_executable(${patcher_unc_target} ${EE_SOURCES} ${IRX_SOURCES} ${ELF_SOURCES} ${CNF_FILE})
+
+if(NOT PATCHER_HOSD AND ROCKET_NEXUS_HDD)
+  if(NOT rocket_hdd_covers_enabled OR NOT PATCHER_CNF_FILE)
+    message(FATAL_ERROR "The Nexus HDD build requires the ATA modules and an embedded menu configuration")
+  endif()
+  target_sources(${patcher_unc_target} PRIVATE ${PATCHER_SOURCE_DIR}/src/nexus_rocket_favorites.c)
+  target_compile_definitions(${patcher_unc_target} PRIVATE ROCKET_NEXUS_HDD)
+endif()
 
 # Add dependencies on IOP modules
 if(PATCHER_HOSD)

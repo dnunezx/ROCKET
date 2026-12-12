@@ -14,6 +14,10 @@ typedef struct {
 _Static_assert(sizeof(RocketRingFavorite) == 128, "Retained favorites must fit below the renderer");
 
 void rocketGamesStage(int mcSlot, void *quickPlayPixels, void *favoriteEntries);
+#ifdef ROCKET_NEXUS_HDD
+void rocketGamesResetNexus(void *favoriteEntries);
+int rocketGamesLoadNexus(char *text, size_t size, int staged);
+#endif
 void rocketGamesRelocateFavorites(void *favoriteEntries);
 char *rocketGamesLunaPath(void);
 int rocketGamesFavoriteCount(void);
